@@ -13,7 +13,11 @@ All your configurations will be in a file in the root directory, called `config.
 - `nanobanana2_api_base_url`: `string` - Nano Banana 2 API base URL (default: `https://generativelanguage.googleapis.com/v1beta`).
 - `nanobanana2_api_key`: `string` - API key for Nano Banana 2 (Gemini image API). If empty, MPV2 falls back to environment variable `GEMINI_API_KEY`.
 - `nanobanana2_model`: `string` - Nano Banana 2 model name (default: `gemini-3.1-flash-image-preview`).
-- `nanobanana2_aspect_ratio`: `string` - Aspect ratio for generated images (default: `9:16`).
+- `nanobanana2_aspect_ratio`: `string` - Aspect ratio for generated images (default: `9:16`). Also used by the KIE.ai provider so Shorts stay vertical.
+- `image_provider`: `string` - Image generation backend: `nanobanana2` (Gemini image API, default) or `kie` (KIE.ai).
+- `kie_api_key`: `string` - API key for KIE.ai. If empty, MPV2 falls back to environment variable `KIE_API_KEY`. Required when `image_provider` is `kie`.
+- `kie_image_model`: `string` - KIE.ai image model identifier (default: `nano-banana-2`). Any text-to-image model from the KIE catalogue works.
+- `kie_image_resolution`: `string` - KIE.ai image resolution: `1K`, `2K` or `4K` (default: `1K`). Higher resolutions cost more credits.
 - `threads`: `number` - The amount of threads that will be used to execute operations, e.g. writing to a file using MoviePy.
 - `is_for_kids`: `boolean` - If `true`, the application will upload the video to YouTube Shorts as a video for kids.
 - `google_maps_scraper`: `string` - The URL to the Google Maps scraper. This will be used to scrape Google Maps for local businesses. It is recommended to use the default value.

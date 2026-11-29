@@ -143,6 +143,48 @@ def get_nanobanana2_aspect_ratio() -> str:
     with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
         return json.load(file).get("nanobanana2_aspect_ratio", "9:16")
 
+def get_image_provider() -> str:
+    """
+    Gets the configured image generation provider.
+
+    Returns:
+        provider (str): "nanobanana2" (Gemini image API) or "kie" (KIE.ai)
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return str(json.load(file).get("image_provider", "nanobanana2")).strip().lower()
+
+def get_kie_api_key() -> str:
+    """
+    Gets the KIE.ai API key, preferring config.json over the environment.
+
+    Returns:
+        api_key (str): The API key, or an empty string when unset
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        configured = json.load(file).get("kie_api_key") or ""
+
+    return (configured or os.environ.get("KIE_API_KEY", "")).strip()
+
+def get_kie_image_model() -> str:
+    """
+    Gets the KIE.ai image model identifier.
+
+    Returns:
+        model (str): Model identifier, e.g. "nano-banana-2"
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return json.load(file).get("kie_image_model", "nano-banana-2")
+
+def get_kie_image_resolution() -> str:
+    """
+    Gets the KIE.ai image resolution.
+
+    Returns:
+        resolution (str): "1K", "2K" or "4K"
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return json.load(file).get("kie_image_resolution", "1K")
+
 def get_threads() -> int:
     """
     Gets the amount of threads to use for example when writing to a file with MoviePy.

@@ -81,25 +81,38 @@ def main() -> int:
         except Exception as exc:
             warn(f"Could not validate Ollama model list: {exc}")
 
-    # Nano Banana 2 (image generation)
-    api_key = cfg.get("nanobanana2_api_key", "") or os.environ.get("GEMINI_API_KEY", "")
-    nb2_base = str(
-        cfg.get(
-            "nanobanana2_api_base_url",
-            "https://generativelanguage.googleapis.com/v1beta",
-        )
-    ).rstrip("/")
-    if api_key:
-        ok("nanobanana2_api_key is set")
-    else:
-        fail("nanobanana2_api_key is empty (and GEMINI_API_KEY is not set)")
-        failures += 1
+    # Image generation (Nano Banana 2 by default, or KIE.ai)
+    image_provider = str(cfg.get("image_provider", "nanobanana2")).strip().lower()
 
-    reachable, detail = check_url(nb2_base, timeout=8)
-    if not reachable:
-        warn(f"Nano Banana 2 base URL could not be reached: {detail}")
+    if image_provider == "kie":
+        kie_key = cfg.get("kie_api_key", "") or os.environ.get("KIE_API_KEY", "")
+        if kie_key:
+            ok(
+                "image_provider=kie (model "
+                f"{cfg.get('kie_image_model', 'nano-banana-2')}), kie_api_key is set"
+            )
+        else:
+            fail("image_provider is 'kie' but kie_api_key is empty (and KIE_API_KEY is not set)")
+            failures += 1
     else:
-        ok(f"Nano Banana 2 base URL reachable: {nb2_base}")
+        api_key = cfg.get("nanobanana2_api_key", "") or os.environ.get("GEMINI_API_KEY", "")
+        nb2_base = str(
+            cfg.get(
+                "nanobanana2_api_base_url",
+                "https://generativelanguage.googleapis.com/v1beta",
+            )
+        ).rstrip("/")
+        if api_key:
+            ok("nanobanana2_api_key is set")
+        else:
+            fail("nanobanana2_api_key is empty (and GEMINI_API_KEY is not set)")
+            failures += 1
+
+        reachable, detail = check_url(nb2_base, timeout=8)
+        if not reachable:
+            warn(f"Nano Banana 2 base URL could not be reached: {detail}")
+        else:
+            ok(f"Nano Banana 2 base URL reachable: {nb2_base}")
 
     if stt_provider == "local_whisper":
         try:
