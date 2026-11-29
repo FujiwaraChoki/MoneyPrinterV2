@@ -9,6 +9,7 @@
   "nanobanana2_api_key": "",
   "nanobanana2_model": "gemini-3.1-flash-image-preview",
   "nanobanana2_aspect_ratio": "9:16",
+  "max_images": 6,
   "threads": 2,
   "zip_url": "",
   "is_for_kids": false,
