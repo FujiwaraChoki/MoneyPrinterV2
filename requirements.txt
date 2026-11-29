@@ -7,13 +7,22 @@ soundfile
 prettytable
 webdriver_manager
 selenium_firefox
-selenium
+# Selenium >= 4.40 removed selenium.webdriver.firefox.firefox_binary, which
+# selenium_firefox still imports at module load.
+selenium==4.35.0
 ollama
-moviepy
+# MoviePy 2.x removed moviepy.editor and moviepy.config.change_settings, both
+# imported by src/classes/YouTube.py.
+moviepy==1.0.3
 Pillow>=10.0.0
 yagmail
 assemblyai
+# faster-whisper passes metadata_errors= to av.open, which av 19 removed.
+av==18.1.1
 faster-whisper
 srt_equalizer
 undetected_chromedriver
 platformdirs
+# torch 2.2.x (the last x86-64 macOS build, pulled in transitively) was
+# compiled against the NumPy 1.x ABI.
+numpy<2

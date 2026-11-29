@@ -1,4 +1,5 @@
 import os
+import sys
 import random
 import zipfile
 import requests
@@ -8,6 +9,30 @@ from status import *
 from config import *
 
 DEFAULT_SONG_ARCHIVE_URLS = []
+
+# --- Compatibility shims ---------------------------------------------------
+# MoviePy 1.x still calls PIL.Image.ANTIALIAS in resize(), which Pillow >= 10
+# removed. Re-export LANCZOS under the old name (same resampling filter).
+try:
+    from PIL import Image as _PILImage
+
+    if not hasattr(_PILImage, "ANTIALIAS"):
+        _PILImage.ANTIALIAS = _PILImage.LANCZOS
+except Exception:
+    pass
+
+# On macOS, a transitively installed PyTorch brings its own OpenMP runtime
+# (libiomp5) and ctranslate2/faster-whisper brings libomp. If PyTorch's runtime
+# is loaded first, subtitle generation aborts with "OMP: Error #15" or segfaults.
+# Loading ctranslate2 here, before any class imports KittenTTS (and therefore
+# PyTorch), keeps the order safe; the flag lets the second runtime initialise.
+if sys.platform == "darwin":
+    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
+    try:
+        import ctranslate2  # noqa: F401  (loads libomp before torch's libiomp5)
+    except Exception:
+        pass
 
 
 def close_running_selenium_instances() -> None:

@@ -143,6 +143,19 @@ def get_nanobanana2_aspect_ratio() -> str:
     with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
         return json.load(file).get("nanobanana2_aspect_ratio", "9:16")
 
+def get_max_images() -> int:
+    """
+    Gets the maximum number of images to generate per video.
+
+    Image generation is the main cost driver, so this caps both the
+    LLM-requested prompt count and the script-derived fallback.
+
+    Returns:
+        max_images (int): Maximum images per video
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return int(json.load(file).get("max_images", 6))
+
 def get_threads() -> int:
     """
     Gets the amount of threads to use for example when writing to a file with MoviePy.

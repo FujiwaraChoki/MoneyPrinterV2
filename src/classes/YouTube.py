@@ -221,14 +221,17 @@ class YouTube:
 
         return self.metadata
 
-    def generate_prompts(self) -> List[str]:
+    def generate_prompts(self, attempt: int = 1) -> List[str]:
         """
         Generates AI Image Prompts based on the provided Video Script.
+
+        Args:
+            attempt (int): Current attempt number, used to bound retries.
 
         Returns:
             image_prompts (List[str]): Generated List of image prompts.
         """
-        n_prompts = len(self.script) / 3
+        n_prompts = max(1, min(int(len(self.script) / 3), get_max_images()))
 
         prompt = f"""
         Generate {n_prompts} Image Prompts for AI Image Generation,
@@ -277,13 +280,29 @@ class YouTube:
                         "LLM returned an unformatted response. Attempting to clean..."
                     )
 
-                # Get everything between [ and ], and turn it into a list
-                r = re.compile(r"\[.*\]")
-                image_prompts = r.findall(completion)
+                # Get everything between [ and ], and parse it into a list
+                matches = re.findall(r"\[.*\]", completion, flags=re.DOTALL)
+                if matches:
+                    try:
+                        parsed = json.loads(matches[0])
+                        if isinstance(parsed, list):
+                            image_prompts = [str(item) for item in parsed]
+                    except Exception:
+                        image_prompts = []
+
                 if len(image_prompts) == 0:
+                    # Bound the retries: an unparseable reply used to recurse
+                    # forever and issue a new LLM call each time.
+                    if attempt < 3:
+                        if get_verbose():
+                            warning("Failed to generate Image Prompts. Retrying...")
+                        return self.generate_prompts(attempt + 1)
+
                     if get_verbose():
-                        warning("Failed to generate Image Prompts. Retrying...")
-                    return self.generate_prompts()
+                        warning(
+                            "Falling back to Image Prompts derived from the script."
+                        )
+                    image_prompts = self._fallback_image_prompts()
 
         if len(image_prompts) > n_prompts:
             image_prompts = image_prompts[: int(n_prompts)]
@@ -293,6 +312,28 @@ class YouTube:
         success(f"Generated {len(image_prompts)} Image Prompts.")
 
         return image_prompts
+
+    def _fallback_image_prompts(self) -> List[str]:
+        """
+        Derives image prompts from the script when the LLM reply cannot be parsed.
+
+        Returns:
+            image_prompts (List[str]): One prompt per sentence, capped by max_images.
+        """
+        sentences = [
+            sentence.strip()
+            for sentence in re.split(r"(?<=[.!?])\s+", self.script)
+            if sentence.strip()
+        ]
+
+        if not sentences:
+            return [self.subject]
+
+        prompts = [
+            f"Cinematic, emotional illustration of: {sentence}" for sentence in sentences
+        ]
+
+        return prompts[: get_max_images()]
 
     def _persist_image(self, image_bytes: bytes, provider_label: str) -> str:
         """
