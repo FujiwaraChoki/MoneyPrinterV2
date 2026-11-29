@@ -9,6 +9,7 @@ import assemblyai as aai
 from utils import *
 from cache import *
 from .Tts import TTS
+from .Kie import generate_image as kie_generate_image
 from llm_provider import generate_text
 from config import *
 from status import *
@@ -377,9 +378,13 @@ class YouTube:
                 warning(f"Failed to generate image with Nano Banana 2 API: {str(e)}")
             return None
 
-    def generate_image(self, prompt: str) -> str:
+    def generate_image_kie(self, prompt: str) -> str:
         """
-        Generates an AI Image based on the given prompt using Nano Banana 2.
+        Generates an AI Image based on the given prompt using KIE.ai.
+
+        The model and resolution come from config.json (kie_image_model,
+        kie_image_resolution); the aspect ratio reuses nanobanana2_aspect_ratio
+        so Shorts stay vertical.
 
         Args:
             prompt (str): Reference for image generation
@@ -387,6 +392,34 @@ class YouTube:
         Returns:
             path (str): The path to the generated image.
         """
+        try:
+            image_bytes = kie_generate_image(
+                prompt,
+                aspect_ratio=get_nanobanana2_aspect_ratio(),
+            )
+        except Exception as e:
+            if get_verbose():
+                warning(f"Failed to generate image with KIE.ai: {str(e)}")
+            return None
+
+        return self._persist_image(image_bytes, "KIE.ai")
+
+    def generate_image(self, prompt: str) -> str:
+        """
+        Generates an AI Image based on the given prompt.
+
+        Dispatches on the configured image provider (image_provider in
+        config.json): "kie" uses KIE.ai, anything else uses Nano Banana 2.
+
+        Args:
+            prompt (str): Reference for image generation
+
+        Returns:
+            path (str): The path to the generated image.
+        """
+        if get_image_provider() == "kie":
+            return self.generate_image_kie(prompt)
+
         return self.generate_image_nanobanana2(prompt)
 
     def generate_script_to_speech(self, tts_instance: TTS) -> str:
