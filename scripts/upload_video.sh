@@ -30,5 +30,12 @@ else
   exit 1
 fi
 
+# Ollama model: first CLI argument, else config.json "ollama_model"
+model="${1:-$($PYTHON -c "import json; print(json.load(open('config.json')).get('ollama_model', ''))")}"
+if [ -z "$model" ]; then
+  echo "No Ollama model given. Pass one as the first argument or set ollama_model in config.json."
+  exit 1
+fi
+
 # Run python script
-$PYTHON src/cron.py youtube $id
+$PYTHON src/cron.py youtube $id "$model"

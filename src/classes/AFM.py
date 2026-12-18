@@ -113,8 +113,10 @@ class AffiliateMarketing:
         # Set the product title
         self.product_title: str = product_title
 
-        # Set the features
-        self.features: Any = features
+        # Set the features as plain text (str() of WebElements is not readable)
+        self.features: Any = "\n".join(
+            element.text.strip() for element in features if element.text.strip()
+        )
 
     def generate_response(self, prompt: str) -> str:
         """
