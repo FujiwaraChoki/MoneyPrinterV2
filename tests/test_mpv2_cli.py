@@ -105,6 +105,39 @@ class Mpv2CliTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             args.func(args)
 
+    def _twitter_account(self) -> str:
+        return self.run_cli(
+            "accounts", "add", "twitter", "--nickname", "tw",
+            "--topic", "gadgets", "--firefox-profile", self.profile,
+        )["created"]["id"]
+
+    def test_add_and_list_affiliate_product(self):
+        account_id = self._twitter_account()
+        created = self.run_cli(
+            "affiliate", "add", "--link", "https://www.amazon.com/dp/B000TEST",
+            "--account", account_id,
+        )["created"]
+        self.assertEqual(created["twitter_uuid"], account_id)
+
+        listed = self.run_cli("affiliate", "list")
+        self.assertEqual(listed["count"], 1)
+        self.assertEqual(listed["products"][0]["id"], created["id"])
+
+    def test_affiliate_rejects_bad_link_and_unknown_account(self):
+        account_id = self._twitter_account()
+        for argv in (
+            ["affiliate", "add", "--link", "amazon.com/dp/x", "--account", account_id],
+            ["affiliate", "add", "--link", "https://amazon.com/dp/x", "--account", "nope"],
+        ):
+            args = mpv2_cli.build_parser().parse_args(argv)
+            with self.assertRaises(SystemExit):
+                args.func(args)
+
+    def test_affiliate_pitch_unknown_product(self):
+        args = mpv2_cli.build_parser().parse_args(["affiliate", "pitch", "--product", "nope"])
+        with self.assertRaises(SystemExit):
+            args.func(args)
+
 
 if __name__ == "__main__":
     unittest.main()

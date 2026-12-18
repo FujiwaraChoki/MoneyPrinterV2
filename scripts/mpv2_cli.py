@@ -262,6 +262,80 @@ def cmd_twitter_post(args) -> int:
     return 0
 
 
+# --------------------------------------------------------------- affiliate
+def _validate_link(link: str) -> str:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(link)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise SystemExit(f"Affiliate link must be a full http(s) URL, got: {link}")
+    return link
+
+
+def _find_product(product_id: str) -> dict:
+    from cache import get_products
+    from config import assert_folder_structure
+
+    assert_folder_structure()
+    for product in get_products():
+        if product["id"] == product_id:
+            return product
+    raise SystemExit(f"No affiliate product with id '{product_id}'. "
+                     "Run: python scripts/mpv2_cli.py affiliate list")
+
+
+def cmd_affiliate_list(args) -> int:
+    from cache import get_products
+    from config import assert_folder_structure
+
+    assert_folder_structure()
+    products = get_products()
+    for product in products:
+        print(f"{product['id']}  {product['affiliate_link']}  -> twitter {product['twitter_uuid']}")
+    _emit({"count": len(products), "products": products})
+    return 0
+
+
+def cmd_affiliate_add(args) -> int:
+    from cache import add_product
+
+    _find_account("twitter", args.account)
+    product = {"id": str(uuid4()), "affiliate_link": _validate_link(args.link),
+               "twitter_uuid": args.account}
+    add_product(product)
+    _emit({"created": product})
+    return 0
+
+
+def cmd_affiliate_pitch(args) -> int:
+    """Scrapes the Amazon page and writes a pitch. Never posts anything."""
+    product = _find_product(args.product)
+    acc = _find_account("twitter", product["twitter_uuid"])
+    model = _prepare_runtime(args.model)
+
+    from classes.AFM import AffiliateMarketing
+
+    afm = AffiliateMarketing(product["affiliate_link"], acc["firefox_profile"],
+                             acc["id"], acc["nickname"], acc["topic"])
+    try:
+        pitch = afm.generate_pitch()
+        title = afm.product_title
+    finally:
+        # Close it now: posting later opens Firefox on the same profile.
+        afm.quit()
+
+    out_dir = os.path.abspath(args.output_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    pitch_file = os.path.join(out_dir, f"pitch-{product['id']}.txt")
+    with open(pitch_file, "w", encoding="utf-8") as f:
+        f.write(pitch)
+
+    _emit({"product": product["id"], "twitter_account": acc["id"], "model": model,
+           "product_title": title, "pitch": pitch, "pitch_file": pitch_file,
+           "length": len(pitch)})
+    return 0
+
+
 # -------------------------------------------------------------------- main
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mpv2_cli", description=__doc__,
@@ -321,6 +395,20 @@ def build_parser() -> argparse.ArgumentParser:
     post.add_argument("--dry-run", action="store_true",
                       help="Only generate and print the text, do not open a browser")
     post.set_defaults(func=cmd_twitter_post)
+
+    af = sub.add_parser("affiliate", help="Amazon affiliate pitches (posting goes via 'twitter post')")
+    af_sub = af.add_subparsers(dest="action", required=True)
+    af_list = af_sub.add_parser("list")
+    af_list.set_defaults(func=cmd_affiliate_list)
+    af_add = af_sub.add_parser("add")
+    af_add.add_argument("--link", required=True, help="Full Amazon affiliate URL")
+    af_add.add_argument("--account", required=True, help="Twitter account UUID to post from")
+    af_add.set_defaults(func=cmd_affiliate_add)
+    af_pitch = af_sub.add_parser("pitch", help="Scrape the product and write a pitch (no posting)")
+    af_pitch.add_argument("--product", required=True)
+    af_pitch.add_argument("--model")
+    af_pitch.add_argument("--output-dir", default=os.path.join(ROOT_DIR, "output"))
+    af_pitch.set_defaults(func=cmd_affiliate_pitch)
 
     return p
 

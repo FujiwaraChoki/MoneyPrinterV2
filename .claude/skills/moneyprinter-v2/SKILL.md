@@ -1,6 +1,6 @@
 ---
 name: moneyprinter-v2
-description: Operate MoneyPrinterV2 (MPV2) from the command line - set it up, check readiness, manage YouTube/Twitter accounts, generate YouTube Shorts (LLM script + Nano Banana 2 images + KittenTTS voice + Whisper subtitles), upload them, cross-post via Post Bridge, and post tweets. Use when the user asks to make or upload a Short, post to X/Twitter, add an MPV2 account, configure config.json, or debug an MPV2 run.
+description: Operate MoneyPrinterV2 (MPV2) from the command line - set it up, check readiness, manage YouTube/Twitter accounts and Amazon affiliate products, generate YouTube Shorts (LLM script + Nano Banana 2 images + KittenTTS voice + Whisper subtitles), upload them, cross-post via Post Bridge, and post tweets. Use when the user asks to make or upload a Short, post to X/Twitter, add an MPV2 account, configure config.json, or debug an MPV2 run.
 ---
 
 # MoneyPrinterV2 skill
@@ -64,6 +64,18 @@ python scripts/mpv2_cli.py twitter post --account <uuid> --dry-run
 python scripts/mpv2_cli.py twitter post --account <uuid> --text "exact text to post"
 ```
 
+```bash
+# Affiliate marketing (Amazon product -> LLM pitch -> tweet)
+python scripts/mpv2_cli.py affiliate add --link "https://www.amazon.com/dp/XXXX?tag=yourtag-20" --account <twitter uuid>
+python scripts/mpv2_cli.py affiliate list
+python scripts/mpv2_cli.py affiliate pitch --product <product id>     # scrapes + writes pitch, never posts
+python scripts/mpv2_cli.py twitter post --account <twitter uuid> --text "<approved pitch>"
+```
+
+`affiliate pitch` saves the text to `output/pitch-<id>.txt` and closes Firefox before returning, so
+the post step can reuse the same profile. A pitch can exceed X's 280 characters (it ends with the
+link): shorten it with the user before posting.
+
 Headless scheduled runs already exist: `python src/cron.py youtube|twitter <uuid> <ollama_model>`
 (this is what the in-app CRON scheduler spawns). `bash scripts/upload_video.sh [model]` is the
 interactive wrapper for the YouTube one.
@@ -81,6 +93,7 @@ interactive wrapper for the YouTube one.
    for the Short, `twitter post --text "<approved text>"` for the tweet. (`generate --upload` and a
    tweet without `--text` produce new content the user hasn't seen - use them only when the user
    explicitly wants unattended publishing.)
+   Affiliate pitches follow the same rule: `affiliate pitch` first, then `twitter post --text`.
 4. Report the outcome from `MPV2_RESULT` (`uploaded`, `url`, `video_path`, `saved_copy`, `posted`). If a
    step failed, say which one and quote the error.
 
@@ -108,13 +121,13 @@ which is why the CLI keeps a copy in `./output/`.
 | Post Bridge skipped in non-interactive runs | Needs `post_bridge.enabled` and `auto_crosspost: true`; with several accounts per platform also set `account_ids`. |
 | `faster-whisper` import error | `pip install faster-whisper`, or switch `stt_provider` to `third_party_assemblyai`. |
 
-## 6. Other workflows (interactive only)
+## 6. Outreach (interactive only)
 
-Affiliate marketing (Amazon → pitch → tweet, `src/classes/AFM.py`) and local-business outreach
-(Google Maps scraper built with Go + SMTP email, `src/classes/Outreach.py`) are only reachable via
-`python src/main.py` options 3 and 4. Before running outreach, confirm with the user that they have
-the right to email the scraped businesses and that their message complies with anti-spam law
-(CAN-SPAM / LGPD / GDPR: sender identity, opt-out); it sends real email to every scraped address.
+Local-business outreach (Google Maps scraper built with Go + SMTP email, `src/classes/Outreach.py`)
+is deliberately left out of the CLI: it emails every address it scrapes in one go. It runs only via
+`python src/main.py`, option 4. Before running it, confirm with the user that they have the right to
+email those businesses and that the message complies with anti-spam law (CAN-SPAM / LGPD / GDPR:
+real sender identity, opt-out link), and show them `outreach_message_subject` and the body file.
 
 ## 7. Platform rules
 
