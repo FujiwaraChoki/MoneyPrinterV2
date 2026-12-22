@@ -1,4 +1,4 @@
-# MoneyPrinter V2
+root-access-automation
 
 [![Sponsor](https://readme.cash/i/d3t49gsk71.svg)](https://readme.cash/c/d3t49gsk71)
 
