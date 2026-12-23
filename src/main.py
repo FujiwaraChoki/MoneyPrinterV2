@@ -32,6 +32,12 @@ def generate_and_upload_short(youtube: YouTube, tts: TTS, topic: str | None = No
     Returns:
         None"""
     youtube.generate_video(tts, topic=topic)
+    if not getattr(youtube, "_fp_profile_path", "").strip():
+        success(f"Short generated (manual upload mode): {youtube.video_path}")
+        if getattr(youtube, "metadata", None):
+            info(f"Title: {youtube.metadata.get('title', '')}", False)
+            info(f"Description: {youtube.metadata.get('description', '')}", False)
+        return
     upload_to_yt = question("Do you want to upload this video to YouTube? (Yes/No): ")
     if upload_to_yt.lower() == "yes":
         upload_success = youtube.upload_video()
@@ -106,7 +112,7 @@ def main():
 
                 success(f" => Generated ID: {generated_uuid}")
                 nickname = question(" => Enter a nickname for this account: ")
-                fp_profile = question(" => Enter the path to the Firefox profile: ")
+                fp_profile = question(" => Enter the path to the Firefox profile (leave blank for generate-only): ").strip()
                 niche = question(" => Enter the account niche: ")
                 language = question(" => Enter the account language: ")
 
@@ -171,7 +177,8 @@ def main():
                     selected_account["nickname"],
                     selected_account["firefox_profile"],
                     selected_account["niche"],
-                    selected_account["language"]
+                    selected_account["language"],
+                    init_browser=bool(str(selected_account.get("firefox_profile", "")).strip()),
                 )
 
                 while True:
@@ -477,41 +484,47 @@ if __name__ == "__main__":
     # Fetch MP3 Files
     fetch_songs()
 
-    # Select Ollama model — use config value if set, otherwise pick interactively
-    configured_model = get_ollama_model()
-    if configured_model:
-        select_model(configured_model)
-        success(f"Using configured model: {configured_model}")
+    # Select LLM model — Gemini skips local Ollama completely
+    provider = get_llm_provider()
+    if provider == "gemini":
+        gemini_model = get_gemini_text_model()
+        select_model(gemini_model)
+        success(f"Using Gemini text model: {gemini_model}")
     else:
-        try:
-            models = list_models()
-        except Exception as e:
-            error(f"Could not connect to Ollama: {e}")
-            sys.exit(1)
-
-        if not models:
-            error("No models found on Ollama. Pull a model first (e.g. 'ollama pull llama3.2:3b').")
-            sys.exit(1)
-
-        info("\n========== OLLAMA MODELS =========", False)
-        for idx, model_name in enumerate(models):
-            print(colored(f" {idx + 1}. {model_name}", "cyan"))
-        info("==================================\n", False)
-
-        model_choice = None
-        while model_choice is None:
-            raw = input(colored("Select a model: ", "magenta")).strip()
+        configured_model = get_ollama_model()
+        if configured_model:
+            select_model(configured_model)
+            success(f"Using configured model: {configured_model}")
+        else:
             try:
-                choice_idx = int(raw) - 1
-                if 0 <= choice_idx < len(models):
-                    model_choice = models[choice_idx]
-                else:
-                    warning("Invalid selection. Try again.")
-            except ValueError:
-                warning("Please enter a number.")
+                models = list_models()
+            except Exception as e:
+                error(f"Could not connect to Ollama: {e}")
+                sys.exit(1)
 
-        select_model(model_choice)
-        success(f"Using model: {model_choice}")
+            if not models:
+                error("No models found on Ollama. Pull a model first (e.g. 'ollama pull llama3.2:3b').")
+                sys.exit(1)
+
+            info("\n========== OLLAMA MODELS =========", False)
+            for idx, model_name in enumerate(models):
+                print(colored(f" {idx + 1}. {model_name}", "cyan"))
+            info("==================================\n", False)
+
+            model_choice = None
+            while model_choice is None:
+                raw = input(colored("Select a model: ", "magenta")).strip()
+                try:
+                    choice_idx = int(raw) - 1
+                    if 0 <= choice_idx < len(models):
+                        model_choice = models[choice_idx]
+                    else:
+                        warning("Invalid selection. Try again.")
+                except ValueError:
+                    warning("Please enter a number.")
+
+            select_model(model_choice)
+            success(f"Using model: {model_choice}")
 
     while True:
         main()
