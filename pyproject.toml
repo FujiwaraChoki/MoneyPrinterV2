@@ -1,0 +1,11 @@
+# Only settings for the development tools. The app is not a package, see requirements.txt.
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+# Mistakes, not style: undefined and unused names, syntax errors, likely bugs
+select = ["F", "E9", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

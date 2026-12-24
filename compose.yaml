@@ -1,0 +1,34 @@
+# See docs/Docker.md. Everything is kept in docker-data/.
+services:
+  mpv2:
+    build: .
+    image: moneyprinterv2
+    # Your user, so that you own the files: set MPV2_UID and MPV2_GID if yours is not 1000
+    user: "${MPV2_UID:-1000}:${MPV2_GID:-1000}"
+    ports:
+      # Only this computer can open the dashboard
+      - "127.0.0.1:${MPV2_PORT:-8765}:8765"
+    environment:
+      # The times of schedules are in this time zone
+      TZ: "${TZ:-UTC}"
+    extra_hosts:
+      # For Ollama and other servers on this computer
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - { type: bind, source: ./docker-data/config, target: /config, bind: { create_host_path: false } }
+      - { type: bind, source: ./docker-data/mp, target: /app/.mp, bind: { create_host_path: false } }
+      - { type: bind, source: ./docker-data/output, target: /app/output, bind: { create_host_path: false } }
+      - { type: bind, source: ./docker-data/profiles, target: /profiles, bind: { create_host_path: false } }
+      - { type: bind, source: ./docker-data/songs, target: /app/Songs, bind: { create_host_path: false } }
+      # The downloaded speech models
+      - models:/home/mpv2/.cache
+    init: true
+    shm_size: 1gb
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    # An upload that is running may finish
+    stop_grace_period: 2m
+
+volumes:
+  models:

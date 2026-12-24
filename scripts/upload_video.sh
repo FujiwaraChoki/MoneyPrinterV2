@@ -22,7 +22,7 @@ fi
 accounts=$($PYTHON -c "
 import json
 for account in json.load(open('.mp/youtube.json', encoding='utf-8'))['accounts']:
-    print(account['id'], account['nickname'])
+    print(account['id'], account.get('nickname') or '')
 ") || exit 1
 
 if [ -z "$accounts" ]; then
@@ -44,6 +44,6 @@ else
   exit 1
 fi
 
-# Run python script. It uses ollama_model from config.json, or the model given
-# as first argument to this script.
+# Run python script. It uses the language model from config.json, or the model given
+# as first argument to this script. The video is kept in the drafts (output/).
 $PYTHON src/cron.py youtube "$id" "$@"

@@ -5,50 +5,40 @@ import shutil
 import subprocess
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import types
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
 import pytest
-import schedule
 
-
-ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC_DIR = os.path.join(ROOT_DIR, "src")
-
-if SRC_DIR not in sys.path:
-    sys.path.insert(0, SRC_DIR)
+from automation_project import (
+    ROOT_DIR,
+    add_twitter_account,
+    add_youtube_account,
+    use_fake_twitter,
+    use_fake_youtube,
+    use_folder,
+)
 
 import cache
-import config
-import llm_provider
+import drafts
 import main
-import output
+import pipeline
 import scheduler
-import utils
+import schedules
 
-YOUTUBE_MENU, TWITTER_MENU, AFFILIATE_MENU, OUTREACH_MENU, QUIT = "1", "2", "3", "4", "5"
+YOUTUBE_MENU, TWITTER_MENU, AFFILIATE_MENU, OUTREACH_MENU, DRAFTS_MENU, DASHBOARD, QUIT = "1234567"
 CHANNEL_ID = "UC" + "a1_-" * 5 + "zz"
 
 
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     """An empty project folder with its own config, caches and output."""
-    (tmp_path / ".mp").mkdir()
-    (tmp_path / "profile").mkdir()
-    (tmp_path / "config.json").write_text(json.dumps({"ollama_model": "test-model"}))
-
-    for module in (config, cache, utils, output, scheduler):
-        monkeypatch.setattr(module, "ROOT_DIR", str(tmp_path))
-
-    monkeypatch.setattr(main, "_tts", None)
-    monkeypatch.setattr(scheduler, "_work_lock", threading.RLock())
+    use_folder(monkeypatch, tmp_path)
     # The background thread has its own tests.
     monkeypatch.setattr(scheduler, "start", lambda: None)
-    schedule.clear()
-    yield tmp_path
-    schedule.clear()
+    return tmp_path
 
 
 @pytest.fixture
@@ -69,45 +59,14 @@ def answer(monkeypatch):
     return script
 
 
-def add_youtube_account(project, account_id="yt-1", **extra):
-    cache.add_account("youtube", {
-        "id": account_id,
-        "nickname": f"Channel {account_id}",
-        "firefox_profile": str(project / "profile"),
-        "niche": "finance",
-        "language": "English",
-        "videos": [],
-        **extra,
-    })
-
-
-def add_twitter_account(project, account_id="tw-1"):
-    cache.add_account("twitter", {
-        "id": account_id,
-        "nickname": f"Bot {account_id}",
-        "firefox_profile": str(project / "profile"),
-        "topic": "finance",
-        "posts": [],
-    })
+@pytest.fixture
+def youtube(project, monkeypatch):
+    return use_fake_youtube(monkeypatch)
 
 
 @pytest.fixture
-def youtube(project):
-    """Replaces the video pipeline by one that writes a small file into `.mp`."""
-    with patch("main.YouTube", autospec=True) as youtube_cls, patch("main.TTS", autospec=True) as tts_cls:
-        instance = youtube_cls.return_value
-        instance.metadata = {"title": "Why ETFs? #money"}
-        instance.youtube_cls = youtube_cls
-        instance.tts_cls = tts_cls
-
-        def generate_video(tts, topic=None):
-            path = project / ".mp" / "generated.mp4"
-            path.write_bytes(b"video")
-            return str(path)
-
-        instance.generate_video.side_effect = generate_video
-        instance.upload_video.return_value = True
-        yield instance
+def twitter(project, monkeypatch):
+    return use_fake_twitter(monkeypatch)
 
 
 # --- Input handling (#223) ---
@@ -125,14 +84,14 @@ def test_letters_in_the_account_menus_do_not_crash(project, answer, youtube):
     add_youtube_account(project)
     remaining = answer(
         YOUTUBE_MENU, "1",
-        "upload", "4", "often", "4",  # wrong option, CRON menu, wrong frequency, Quit
+        "upload", "4", "often", "6",  # wrong option, CRON menu, wrong frequency, Quit
         "5", QUIT,
     )
 
     main.main_menu()
 
     assert remaining == []
-    assert schedule.get_jobs() == []
+    assert schedules.list_schedules() == []
 
 
 def test_unknown_account_number_returns_to_the_main_menu(project, answer, capsys):
@@ -161,7 +120,7 @@ def test_another_youtube_account_with_a_channel_id_can_be_added(project, answer)
     add_youtube_account(project)
     answer(
         YOUTUBE_MENU, "n", "Second channel", str(project / "profile"),
-        f"https://studio.youtube.com/channel/{CHANNEL_ID}/videos", "space", "German", QUIT,
+        f"https://studio.youtube.com/channel/{CHANNEL_ID}/videos", "space", "German", "dry humour", QUIT,
     )
 
     main.main_menu()
@@ -171,36 +130,64 @@ def test_another_youtube_account_with_a_channel_id_can_be_added(project, answer)
     assert second["nickname"] == "Second channel"
     assert second["channel_id"] == CHANNEL_ID
     assert second["language"] == "German"
+    assert second["persona"] == "dry humour"
     assert second["videos"] == []
 
 
 def test_the_channel_id_is_optional_and_checked(project, answer):
     answer(
         YOUTUBE_MENU, "y", "Main", str(project / "profile"),
-        "@myhandle", "", "space", "German", QUIT,
+        "@myhandle", "", "space", "", "", QUIT,
     )
 
     main.main_menu()
 
     (account,) = cache.get_accounts("youtube")
     assert "channel_id" not in account
+    assert "persona" not in account
+    assert account["language"] == "English"
 
 
-@pytest.mark.parametrize("extra, expected", [({}, None), ({"channel_id": CHANNEL_ID}, CHANNEL_ID)])
-def test_the_channel_id_reaches_the_automation(project, answer, youtube, extra, expected):
-    add_youtube_account(project, **extra)
-    answer(YOUTUBE_MENU, "1", "5", QUIT)
+def test_an_account_without_a_niche_is_not_saved(project, answer, capsys):
+    answer(YOUTUBE_MENU, "y", "Main", str(project / "profile"), "", " ", "", "", QUIT)
 
     main.main_menu()
 
-    youtube.youtube_cls.assert_called_once_with(
-        "yt-1", "Channel yt-1", str(project / "profile"), "finance", "English", channel_id=expected
-    )
+    assert cache.get_accounts("youtube") == []
+    assert "The niche cannot be empty. The account was not created." in capsys.readouterr().out
+
+
+def test_an_account_can_be_edited(project, answer):
+    add_youtube_account(project, persona="old", channel_id=CHANNEL_ID)
+    # nickname, profile, niche, language, channel ID, persona
+    remaining = answer(YOUTUBE_MENU, "e", "1", "", "", "space", "", "-", "friendly", QUIT)
+
+    main.main_menu()
+
+    (account,) = cache.get_accounts("youtube")
+    assert remaining == []
+    assert (account["nickname"], account["niche"], account["persona"]) == ("Channel yt-1", "space", "friendly")
+    assert "channel_id" not in account
+
+
+@pytest.mark.parametrize("answers, message", [
+    (("9",), "Invalid account selected"),
+    (("1", "", "/nope", "", ""), "no Firefox profile folder at '/nope'. Nothing was changed"),
+])
+def test_a_mistake_while_editing_changes_nothing(project, answer, capsys, answers, message):
+    add_twitter_account(project)
+    before = cache.get_accounts("twitter")
+    answer(TWITTER_MENU, "E", *answers, QUIT)
+
+    main.main_menu()
+
+    assert cache.get_accounts("twitter") == before
+    assert message in capsys.readouterr().out
 
 
 def test_another_twitter_account_can_be_added(project, answer):
     add_twitter_account(project)
-    answer(TWITTER_MENU, "N", "Second", str(project / "profile"), "cats", QUIT)
+    answer(TWITTER_MENU, "N", "Second", str(project / "profile"), "cats", "", QUIT)
 
     main.main_menu()
 
@@ -218,23 +205,44 @@ def test_an_account_with_a_missing_firefox_profile_is_not_saved(project, answer,
 
 def test_the_configured_firefox_profile_is_the_default(project, answer):
     (project / "config.json").write_text(json.dumps({"firefox_profile": str(project / "profile")}))
-    answer(TWITTER_MENU, "yes", "Bot", "", "cats", QUIT)
+    answer(TWITTER_MENU, "yes", "Bot", "", "cats", "", QUIT)
 
     main.main_menu()
 
     assert cache.get_accounts("twitter")[0]["firefox_profile"] == str(project / "profile")
 
 
-def test_an_account_of_the_first_versions_has_a_language(project, answer, youtube):
-    # They did not ask for one, and choosing such an account ended the app
-    add_youtube_account(project)
-    cache.update_account("youtube", "yt-1", lambda account: account.pop("language"))
-    remaining = answer(YOUTUBE_MENU, "1", "5", QUIT)
+def test_only_publishing_needs_a_firefox_profile(project, answer, youtube, capsys):
+    (project / "config.json").write_text(json.dumps({"ollama_model": "m"}))
+    remaining = answer(
+        YOUTUBE_MENU, "yes", "Space", "", "", "space", "", "",
+        YOUTUBE_MENU, "1",
+        "1", "", "",  # A Short about any topic that is not uploaded
+        "4", "2", "yes",  # A schedule that publishes
+        "4", "2", "no",  # and one that does not
+        "5", QUIT,
+    )
 
     main.main_menu()
 
     assert remaining == []
-    assert youtube.youtube_cls.call_args.args[4] == "English"
+    (account,) = cache.get_accounts("youtube")
+    assert "firefox_profile" not in account
+    assert [draft["status"] for draft in drafts.list_drafts()] == ["draft"]
+    assert [schedule["mode"] for schedule in schedules.list_schedules()] == ["draft"]
+    assert "The Firefox profile of 'Space' is missing. It is needed to publish" in capsys.readouterr().out
+
+
+def test_an_account_of_the_first_versions_has_a_language(project, answer, youtube):
+    # They did not ask for one, and choosing such an account ended the app
+    add_youtube_account(project)
+    cache.update_account("youtube", "yt-1", lambda account: account.pop("language"))
+    remaining = answer(YOUTUBE_MENU, "1", "1", "no", "5", QUIT)
+
+    main.main_menu()
+
+    assert remaining == []
+    assert youtube.instances[0].settings[2] == "English"
 
 
 @pytest.mark.parametrize("menu, provider, account, message", [
@@ -255,104 +263,66 @@ def test_an_incomplete_account_does_not_end_the_app(
     assert message in capsys.readouterr().out
 
 
-def test_deleting_an_account_cancels_only_its_jobs(project, answer):
+def test_deleting_an_account_removes_only_its_jobs(project, answer, capsys):
     add_twitter_account(project, "tw-1")
     add_twitter_account(project, "tw-2")
-    for account in cache.get_accounts("twitter"):
-        scheduler.schedule_account("twitter", account, ["10:00", "16:00"], None)
+    for account_id in ("tw-1", "tw-2"):
+        schedules.add_schedule("twitter", account_id, ["10:00", "16:00"])
     answer(TWITTER_MENU, "d", "1", "y", QUIT)
 
     main.main_menu()
 
     assert [account["id"] for account in cache.get_accounts("twitter")] == ["tw-2"]
-    assert [job.tags for job in schedule.get_jobs()] == [{"tw-2"}, {"tw-2"}]
+    assert [schedule["account_id"] for schedule in schedules.list_schedules()] == ["tw-2"]
+    assert "scheduled jobs of this account were removed" in capsys.readouterr().out
 
 
 # --- Creating a Short (#221) ---
 
 
-def test_a_declined_video_is_kept(project, answer, youtube, capsys):
+def test_a_declined_video_is_kept_as_a_draft(project, answer, youtube, capsys):
     add_youtube_account(project)
     (project / ".mp" / "old.png").write_bytes(b"leftover")
     os.utime(project / ".mp" / "old.png", (0, 0))
     # A second video in the same session must not remove the first one either.
-    answer(YOUTUBE_MENU, "1", "1", "no", "1", "no", "5", QUIT)
-
-    main.main_menu()
-
-    videos = sorted((project / "output").iterdir())
-    assert [video.read_bytes() for video in videos] == [b"video", b"video"]
-    assert all(re.search(r"_Why-ETFs-money(-2)?\.mp4$", video.name) for video in videos)
-    assert not (project / ".mp" / "old.png").exists()
-    youtube.upload_video.assert_not_called()
-    assert str(videos[0]) in capsys.readouterr().out
-
-
-def test_the_user_is_told_that_generating_takes_a_while(project, answer, youtube, capsys):
-    add_youtube_account(project)
-    printed_before = []
-    generate_video = youtube.generate_video.side_effect
-
-    def record_and_generate(tts, topic=None):
-        printed_before.append(capsys.readouterr().out)
-        return generate_video(tts, topic)
-
-    youtube.generate_video.side_effect = record_and_generate
-    answer(YOUTUBE_MENU, "1", "1", "no", "5", QUIT)
-
-    main.main_menu()
-
-    assert "can take several minutes" in printed_before[0]
-
-
-def test_text_to_speech_is_loaded_once_and_only_for_videos(project, answer, youtube):
-    add_youtube_account(project)
-    youtube.get_videos.return_value = []
-
-    answer(YOUTUBE_MENU, "1", "3", "5", QUIT)
-    main.main_menu()
-    youtube.tts_cls.assert_not_called()
-
     answer(YOUTUBE_MENU, "1", "1", "no", "2", "My topic", "no", "5", QUIT)
+
     main.main_menu()
-    youtube.tts_cls.assert_called_once_with()
-    assert [call.kwargs["topic"] for call in youtube.generate_video.call_args_list] == [None, "My topic"]
+
+    saved = drafts.list_drafts()
+    assert sorted(draft["topic"] for draft in saved) == ["ETFs", "My topic"]
+    assert not (project / ".mp" / "old.png").exists()
+    assert {youtube.instances[0].visibility, youtube.instances[1].visibility} == {"not uploaded"}
+    printed = capsys.readouterr().out
+    assert drafts.draft_file(saved[0]["id"], "video") in printed
+    assert "can take several minutes" in printed
 
 
-def test_an_accepted_video_is_uploaded_from_the_output_folder(project, answer, youtube):
+def test_an_accepted_video_is_uploaded(project, answer, youtube):
     add_youtube_account(project)
-    uploaded = []
-
-    def upload_video():
-        uploaded.append(youtube.video_path)
-        return os.path.isfile(youtube.video_path)
-
-    youtube.upload_video.side_effect = upload_video
     answer(YOUTUBE_MENU, "1", "1", "y", "5", QUIT)
 
-    with patch("main.maybe_crosspost_youtube_short", autospec=True) as crosspost:
+    with patch("pipeline.maybe_crosspost_youtube_short", autospec=True) as crosspost:
         main.main_menu()
 
-    assert os.path.dirname(uploaded[0]) == str(project / "output")
+    (draft,) = drafts.list_drafts()
+    assert draft["status"] == "published"
     crosspost.assert_called_once_with(
-        video_path=uploaded[0], title="Why ETFs? #money", interactive=True
+        video_path=drafts.draft_file(draft["id"], "video"), title="Why ETFs? #money", interactive=True
     )
-    youtube.quit.assert_called_once_with()
 
 
-@pytest.mark.parametrize("outcome", [{"return_value": False}, {"side_effect": RuntimeError("no Firefox")}])
-def test_a_failed_upload_keeps_the_video_and_closes_the_browser(project, answer, youtube, outcome):
+@pytest.mark.parametrize("result", [False, RuntimeError("no Firefox")])
+def test_a_failed_upload_keeps_the_video(project, answer, youtube, capsys, result):
     add_youtube_account(project)
-    youtube.upload_video.configure_mock(**outcome)
+    youtube.upload_result = result
     remaining = answer(YOUTUBE_MENU, "1", "1", "yes", "5", QUIT)
 
-    with patch("main.maybe_crosspost_youtube_short", autospec=True) as crosspost:
-        main.main_menu()
+    main.main_menu()
 
     assert remaining == []
-    assert len(list((project / "output").iterdir())) == 1
-    crosspost.assert_not_called()
-    youtube.quit.assert_called_once_with()
+    assert [draft["status"] for draft in drafts.list_drafts()] == ["failed"]
+    assert "Publishing failed" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("failure, message", [
@@ -361,7 +331,7 @@ def test_a_failed_upload_keeps_the_video_and_closes_the_browser(project, answer,
 ])
 def test_a_failed_generation_leads_back_to_the_menu(project, answer, youtube, capsys, failure, message):
     add_youtube_account(project)
-    youtube.generate_video.side_effect = failure
+    youtube.generate_error = failure
     remaining = answer(YOUTUBE_MENU, "1", "1", "5", QUIT)
 
     main.main_menu()
@@ -369,15 +339,14 @@ def test_a_failed_generation_leads_back_to_the_menu(project, answer, youtube, ca
     assert remaining == []
     assert message in capsys.readouterr().out
     # Otherwise every scheduled job would wait forever.
-    with ThreadPoolExecutor() as other_thread:
-        assert other_thread.submit(scheduler._work_lock.acquire, blocking=False).result()
+    assert not scheduler.is_work_running()
 
 
-def test_identical_videos_get_their_own_numbers(project, youtube, capsys):
+def test_identical_videos_get_their_own_numbers(project, capsys):
     video = {"date": "2026-01-01", "title": "Same"}
-    youtube.get_videos.return_value = [video, dict(video), {"date": "2026-01-02", "title": "x" * 61}]
+    add_youtube_account(project, videos=[video, dict(video), {"date": "2026-01-02", "title": "x" * 61}])
 
-    main.show_videos(youtube)
+    main.show_videos("yt-1")
 
     printed = capsys.readouterr().out
     assert re.findall(r"^\|\s+(\d+)", printed, re.MULTILINE) == ["1", "2", "3"]
@@ -385,45 +354,143 @@ def test_identical_videos_get_their_own_numbers(project, youtube, capsys):
     assert "x" * 60 + "..." in printed
 
 
+# --- Drafts ---
+
+
+@pytest.fixture
+def draft(project, youtube):
+    add_youtube_account(project)
+    return pipeline.create_short("yt-1")
+
+
+def test_a_draft_can_be_read_edited_and_published(answer, youtube, draft, capsys):
+    remaining = answer(DRAFTS_MENU, "1", "1", "3", "Better", "One\\nTwo", "2", "y", QUIT)
+
+    main.main_menu()
+
+    assert remaining == []
+    assert "Buy the whole market." in capsys.readouterr().out
+    metadata, _, _ = youtube.instances[-1].uploaded
+    assert (metadata["title"], metadata["description"]) == ("Better", "One\nTwo")
+    assert drafts.get_draft(draft["id"])["status"] == "published"
+
+
+def test_a_published_draft_cannot_be_edited(answer, draft, capsys):
+    drafts.update_draft(draft["id"], status="published")
+    # No question about the new title
+    remaining = answer(DRAFTS_MENU, "1", "3", "5", QUIT)
+
+    main.main_menu()
+
+    assert remaining == []
+    assert "This Short is already on YouTube" in capsys.readouterr().out
+
+
+def test_the_user_is_warned_before_a_crashed_upload_is_repeated(answer, youtube, draft, capsys):
+    drafts.update_draft(draft["id"], status="publishing")
+    remaining = answer(DRAFTS_MENU, "1", "2", "", "5", QUIT)
+
+    main.main_menu()
+
+    assert remaining == []
+    assert drafts.INTERRUPTED_MESSAGE in capsys.readouterr().out
+    assert len(youtube.instances) == 1
+
+
+def test_nothing_happens_to_a_draft_without_a_yes(answer, youtube, draft):
+    remaining = answer(DRAFTS_MENU, "1", "2", "", "4", "", "3", "", "", "5", DRAFTS_MENU, "9", QUIT)
+
+    main.main_menu()
+
+    assert remaining == []
+    assert drafts.list_drafts() == [draft]
+    assert len(youtube.instances) == 1
+
+
+def test_a_draft_can_be_deleted(answer, draft, capsys):
+    answer(DRAFTS_MENU, "1", "4", "y", DRAFTS_MENU, QUIT)
+
+    main.main_menu()
+
+    assert drafts.list_drafts() == []
+    assert "There are no drafts" in capsys.readouterr().out
+
+
+# --- The dashboard ---
+
+
+@pytest.mark.parametrize("result, message", [
+    (None, None), (KeyboardInterrupt(), "cancelled"), (RuntimeError("port in use"), "port in use"),
+])
+def test_closing_the_dashboard_leads_back_to_the_menu(project, answer, monkeypatch, capsys, result, message):
+    started = []
+
+    def run_dashboard():
+        if result:
+            raise result
+
+    monkeypatch.setitem(sys.modules, "web", types.SimpleNamespace(run_dashboard=run_dashboard))
+    monkeypatch.setattr(scheduler, "start", lambda: started.append(True))
+    remaining = answer(DASHBOARD, QUIT)
+
+    main.main_menu()
+
+    assert remaining == []
+    # The dashboard has stopped it
+    assert started == [True]
+    assert message is None or message in capsys.readouterr().out
+
+
 # --- Scheduling ---
 
 
 @pytest.mark.parametrize("choice, times", [
-    ("1", [None]),
-    ("2", ["10:00", "16:00"]),
-    ("3", ["08:00", "12:00", "18:00"]),
+    (("2",), ["10:00", "16:00"]),
+    (("3",), ["08:00", "12:00", "18:00"]),
+    (("4", "soon", "18:30, 9:15"), ["09:15", "18:30"]),
 ])
 @pytest.mark.parametrize("platform", ["youtube", "twitter"])
-def test_every_frequency_schedules_jobs(project, answer, youtube, capsys, platform, choice, times):
-    llm_provider.select_model("test-model")
+def test_every_frequency_creates_a_schedule(project, answer, capsys, platform, choice, times):
     if platform == "youtube":
-        account_id = "yt-1"
-        add_youtube_account(project, account_id)
-        answer(YOUTUBE_MENU, "1", "4", choice, "5", QUIT)
+        add_youtube_account(project)
+        answer(YOUTUBE_MENU, "1", "4", *choice, "yes", "5", QUIT)
     else:
-        account_id = "tw-1"
-        add_twitter_account(project, account_id)
-        answer(TWITTER_MENU, "1", "3", choice, "4", QUIT)
+        add_twitter_account(project)
+        answer(TWITTER_MENU, "1", "3", *choice, "4", QUIT)
 
     main.main_menu()
 
-    jobs = schedule.get_jobs()
-    assert [job.at_time and job.at_time.strftime("%H:%M") for job in jobs] == times
-    assert all((job.interval, job.unit) == (1, "days") for job in jobs)
-    command = jobs[0].job_func.args[1]
-    assert command == [
-        sys.executable, str(project / "src" / "cron.py"), platform, account_id, "test-model",
-    ]
-    assert "only run while this app is open" in capsys.readouterr().out
+    (schedule,) = schedules.list_schedules()
+    assert (schedule["platform"], schedule["times"], schedule["mode"]) == (platform, times, "publish")
+    assert "only runs while MPV2 is open" in capsys.readouterr().out
 
 
-def test_setting_up_a_job_again_replaces_it(project, answer, youtube):
+def test_once_a_day_starts_tomorrow_and_can_be_limited_to_drafts(project, answer):
+    from datetime import datetime, timedelta
+
     add_youtube_account(project)
-    answer(YOUTUBE_MENU, "1", "4", "3", "4", "2", "5", QUIT)
+    answer(YOUTUBE_MENU, "1", "4", "1", "no", "5", QUIT)
 
     main.main_menu()
 
-    assert len(schedule.get_jobs()) == 2
+    (schedule,) = schedules.list_schedules()
+    assert schedule["mode"] == "draft"
+    assert schedules.get_next_run(schedule) > datetime.now() + timedelta(hours=23, minutes=55)
+    assert schedules.get_due_time(schedule, datetime.now() - timedelta(minutes=5)) is None
+
+
+def test_a_job_can_be_replaced_and_removed(project, answer, capsys):
+    add_twitter_account(project)
+    answer(TWITTER_MENU, "1", "3", "3", "3", "2", "3", "6", "4", QUIT)
+    main.main_menu()
+    assert [schedule["times"] for schedule in schedules.list_schedules()] == [["10:00", "16:00"]]
+
+    answer(TWITTER_MENU, "1", "3", "5", "3", "4", "", "4", QUIT)
+    main.main_menu()
+    assert schedules.list_schedules() == []
+    printed = capsys.readouterr().out
+    assert "Current job: publish at 10:00, 16:00" in printed
+    assert "Removed the CRON Job" in printed
 
 
 # --- Affiliate marketing (#223) ---
@@ -459,6 +526,18 @@ def test_a_product_of_a_deleted_twitter_account_is_reported(project, answer, cap
     assert "no longer exists" in capsys.readouterr().out
 
 
+def test_a_product_can_be_deleted(project, answer):
+    for number in (1, 2):
+        cache.add_product({
+            "id": f"p-{number}", "affiliate_link": f"https://example.com/{number}", "twitter_uuid": "x",
+        })
+    answer(AFFILIATE_MENU, "d", "2", "no", AFFILIATE_MENU, "d", "7", AFFILIATE_MENU, "d", "1", "y", QUIT)
+
+    main.main_menu()
+
+    assert [product["id"] for product in cache.get_products()] == ["p-2"]
+
+
 @pytest.mark.parametrize("failure", [None, RuntimeError("not logged in")])
 def test_promoting_a_new_product_closes_the_browser(project, answer, failure):
     add_twitter_account(project)
@@ -477,16 +556,15 @@ def test_promoting_a_new_product_closes_the_browser(project, answer, failure):
     assert len(cache.get_products()) == 2
 
 
-def test_posting_closes_the_browser_even_if_it_fails(project, answer, capsys):
+def test_posting_closes_the_browser_even_if_it_fails(project, answer, twitter, capsys):
     add_twitter_account(project)
+    twitter.error = RuntimeError("not logged in")
     remaining = answer(TWITTER_MENU, "1", "1", "4", QUIT)
 
-    with patch("main.Twitter", autospec=True) as twitter_cls:
-        twitter_cls.return_value.post.side_effect = RuntimeError("not logged in")
-        main.main_menu()
+    main.main_menu()
 
     assert remaining == []
-    twitter_cls.return_value.quit.assert_called_once_with()
+    assert twitter.instances[-1].quits == 1
     assert "Posting to Twitter failed: not logged in" in capsys.readouterr().out
 
 
@@ -520,7 +598,9 @@ class FakeOllama(BaseHTTPRequestHandler):
 def run_app(project, answers):
     """Runs a copy of the app, as a user would."""
     for name in ("src", "assets"):
-        shutil.copytree(os.path.join(ROOT_DIR, name), project / name)
+        shutil.copytree(
+            os.path.join(ROOT_DIR, name), project / name, ignore=shutil.ignore_patterns("__pycache__")
+        )
 
     return subprocess.run(
         [sys.executable, "src/main.py"],
@@ -547,6 +627,16 @@ def test_the_app_starts_asks_for_a_model_and_quits(tmp_path):
     assert "Traceback" not in result.stderr
 
 
+def test_the_only_model_is_not_asked_for(project, answer, monkeypatch, capsys):
+    (project / "config.json").write_text("{}")
+    monkeypatch.setattr(main, "list_models", lambda: ["only:1b"])
+    answer()
+
+    main.choose_model()
+
+    assert "Using model: only:1b" in capsys.readouterr().out
+
+
 def test_the_app_ends_cleanly_when_the_input_closes(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps({"ollama_model": "test-model"}))
 
@@ -562,3 +652,23 @@ def test_a_missing_config_is_explained(tmp_path):
     assert result.returncode == 1
     assert "config.example.json" in result.stdout
     assert "Traceback" not in result.stderr
+
+
+def test_chatgpt_signs_in_before_the_menu(monkeypatch, capsys):
+    commands, problems = [], ["not signed in", None]
+    monkeypatch.setattr(main, "get_llm_provider", lambda: "chatgpt")
+    monkeypatch.setattr(main.chatgpt, "get_problem", lambda: problems[0])
+    monkeypatch.setattr(main, "find_model", lambda: "gpt-big")
+    monkeypatch.setattr(
+        main.subprocess, "run",
+        lambda command, **_: commands.append(command[-2:]) or subprocess.CompletedProcess(command, len(commands) - 1),
+    )
+    main.choose_model()
+    assert commands == [["chatgpt", "login"]]
+    assert "gpt-big" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit):
+        main.choose_model()
+    problems.reverse()
+    main.choose_model()
+    assert len(commands) == 2

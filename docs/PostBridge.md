@@ -54,12 +54,13 @@ MoneyPrinterV2 still owns video generation and the initial YouTube upload. Post 
 - If there are multiple connected accounts for a platform, MoneyPrinterV2 prompts you to choose one.
 - After interactive selection, the chosen IDs are printed so you can copy them into `config.json`, but the app does not edit your config file for you.
 
-### Cron / scheduled uploads
+### Dashboard, command line and scheduled uploads
 
-- Cron uses the same integration after a successful YouTube upload.
-- If `auto_crosspost` is `false`, cron skips Post Bridge and logs why.
-- If `auto_crosspost` is `true`, cron cross-posts automatically.
-- If `account_ids` is empty and multiple connected accounts exist for a platform, cron skips cross-posting instead of hanging on an interactive prompt.
+- They use the same integration after a successful YouTube upload, but cannot ask you anything.
+- If `auto_crosspost` is `false`, Post Bridge is skipped.
+- If `auto_crosspost` is `true`, the Short is cross-posted automatically.
+- If `account_ids` is empty and multiple connected accounts exist for a platform, cross-posting is skipped.
+- If the cross-post fails, the video stays on YouTube and the draft shows a note.
 
 ## Current v1 Behavior
 
@@ -74,7 +75,7 @@ MoneyPrinterV2 still owns video generation and the initial YouTube upload. Post 
 | Issue | What to check |
 | --- | --- |
 | Cross-post prompt never appears | Verify `post_bridge.enabled` is `true`. |
-| Cross-post is skipped in cron | Set `auto_crosspost` to `true`. |
+| Cross-post is skipped without a question | Set `auto_crosspost` to `true`. |
 | No accounts are found | Make sure the accounts are connected in Post Bridge and that `platforms` matches the accounts you connected. |
-| Cron skips because multiple accounts exist | Add the desired `account_ids` to `config.json` so cron does not need to prompt. |
+| Skipped because multiple accounts exist | Add the desired `account_ids` to `config.json`. |
 | API key seems ignored | Set `post_bridge.api_key`, or leave it blank and export `POST_BRIDGE_API_KEY`. |

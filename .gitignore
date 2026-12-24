@@ -1,9 +1,12 @@
 __pycache__
 config.json
+# Temporary copies while the settings are saved
+config.json.*
 .mp/
 venv/
 Songs/
 /output/
+/docker-data/
 /google-maps-scraper
 /google-maps-scraper-*/
 /outreach_message.html

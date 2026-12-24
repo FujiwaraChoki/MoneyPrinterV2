@@ -25,6 +25,7 @@ if SRC_DIR not in sys.path:
 
 import cache
 import config
+import contacts
 from classes import Outreach as outreach_module
 from classes.Outreach import Outreach, extract_emails, html_to_text, is_contactable_email
 
@@ -92,7 +93,7 @@ class SmtpHandler(socketserver.StreamRequestHandler):
                 self.reply("235 ok" if accepted else "535 bad credentials")
             elif verb.startswith("RCPT"):
                 recipient = command.split("<")[1].split(">")[0]
-                self.reply("550 no such user" if recipient in server.refused else "250 ok")
+                self.reply(server.refusal if recipient in server.refused else "250 ok")
             elif verb == "DATA":
                 self.reply("354 send it")
                 data = b""
@@ -124,6 +125,7 @@ def smtp(certificate, monkeypatch):
     server.certificate = certificate
     server.connections = server.quits = 0
     server.messages, server.refused, server.drop_after = [], set(), set()
+    server.refusal = "550 no such user"
     # Makes ssl.create_default_context() trust the certificate, so that the
     # verification itself stays on.
     monkeypatch.setenv("SSL_CERT_FILE", certificate[0])
@@ -182,6 +184,7 @@ class Project:
             "scraper_timeout": 10,
             "outreach_message_subject": "Hello {{COMPANY_NAME}}",
             "outreach_message_body_file": "message.html",
+            "outreach_email_pause": 0,
         }
         self.write_config()
         (root / "message.html").write_text(
@@ -268,7 +271,7 @@ def test_newly_found_address_receives_the_email(project, smtp, web, answer):
     assert "Grüezi Adler, Müller &amp; &lt;Söhne&gt;" in body
     assert "<br>" not in body
     text = message.get_body(("plain",)).get_content()
-    assert text.strip() == "Grüezi Adler, Müller & <Söhne>"
+    assert text.splitlines()[0] == "Grüezi Adler, Müller & <Söhne>"
 
     with open(project.results, newline="", encoding="utf-8") as file:
         rows = list(csv.DictReader(file))
@@ -499,6 +502,10 @@ def test_failed_download_is_reported(project, answer, web, capsys, monkeypatch):
         ({"email": {"smtp_server": ""}}, '"smtp_server"'),
         ({"email": {"smtp_port": "abc"}}, '"smtp_port"'),
         ({"email": {"username": "sender"}}, "full email address"),
+        ({"outreach_max_emails": 0}, "outreach_max_emails"),
+        ({"outreach_max_emails": "many"}, "outreach_max_emails"),
+        ({"outreach_max_emails": True}, "outreach_max_emails"),
+        ({"outreach_email_pause": -1}, "outreach_email_pause"),
     ],
 )
 def test_incomplete_configuration_stops_before_scraping(
@@ -530,6 +537,127 @@ def test_nothing_is_sent_without_an_explicit_yes(project, smtp, web, answer, cap
     assert len(prompts) == 1
     assert "info@hotel.ch (Adler)" in capsys.readouterr().out
     assert smtp.connections == 0
+
+
+# Nobody is contacted twice, or against their will
+
+
+def test_nobody_is_contacted_twice(project, smtp, web, answer, capsys):
+    web.pages["/a"] = (200, "info@a-hotel.ch")
+    web.pages["/b"] = (200, "info@b-hotel.ch")
+    project.scrape_rows(("A", web.url + "/a"))
+    Outreach().start()
+
+    project.scrape_rows(("A", web.url + "/a"), ("B", web.url + "/b"))
+    Outreach().start()
+
+    assert recipients(smtp) == ["info@a-hotel.ch", "info@b-hotel.ch"]
+    assert "info@a-hotel.ch was already contacted" in capsys.readouterr().out
+    assert [entry["company"] for entry in contacts.get_contacted()] == ["A", "B"]
+
+
+def test_opt_outs_are_respected_even_during_a_run(project, smtp, web, answer, monkeypatch):
+    for name in "abc":
+        web.pages[f"/{name}"] = (200, f"info@{name}-hotel.ch")
+    project.scrape_rows(*[(name, f"{web.url}/{name}") for name in "abc"])
+    contacts.add_opt_out("@a-hotel.ch")
+
+    def confirm(prompt=""):
+        contacts.add_opt_out("info@b-hotel.ch")
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    Outreach().start()
+
+    assert recipients(smtp) == ["info@c-hotel.ch"]
+
+
+def test_a_broken_list_of_opt_outs_stops_the_run(project, smtp, answer, capsys):
+    project.scrape_rows()
+    (project.root / ".mp").mkdir()
+    (project.root / ".mp" / "outreach.json").write_text("{")
+
+    Outreach().start()
+
+    assert "cannot be read" in capsys.readouterr().out
+    assert not project.ran
+
+
+def test_a_run_has_a_limit_and_the_next_one_goes_on(project, smtp, web, answer, capsys):
+    for name in "abc":
+        web.pages[f"/{name}"] = (200, f"info@{name}-hotel.ch")
+    project.scrape_rows(*[(name, f"{web.url}/{name}") for name in "abc"])
+    project.write_config(outreach_max_emails=2)
+
+    Outreach().start()
+    assert recipients(smtp) == ["info@a-hotel.ch", "info@b-hotel.ch"]
+    assert "limit of 2 emails per run" in capsys.readouterr().out
+    with open(project.results, newline="", encoding="utf-8") as file:
+        assert [row["email"] for row in csv.DictReader(file)][-1] == ""
+
+    Outreach().start()
+    assert recipients(smtp)[2:] == ["info@c-hotel.ch"]
+
+
+def test_there_is_a_pause_between_two_emails(project, smtp, web, answer, monkeypatch):
+    for name in "abc":
+        web.pages[f"/{name}"] = (200, f"info@{name}-hotel.ch")
+    project.scrape_rows(*[(name, f"{web.url}/{name}") for name in "abc"])
+    project.write_config(outreach_email_pause=0.3)
+    arrivals = []
+    monkeypatch.setattr(
+        outreach_module, "add_contacted", lambda *_: arrivals.append(time.monotonic())
+    )
+
+    Outreach().start()
+
+    assert len(recipients(smtp)) == 3
+    assert arrivals[1] - arrivals[0] >= 0.3
+    assert arrivals[2] - arrivals[1] >= 0.3
+
+
+@pytest.mark.parametrize("answer_code, remembered", [("550 no such user", True), ("450 try later", False)])
+def test_only_a_dead_address_is_not_tried_again(project, smtp, web, answer, answer_code, remembered):
+    web.pages["/"] = (200, "info@hotel.ch")
+    project.scrape_rows(("Adler", web.url + "/"))
+    smtp.refused.add("info@hotel.ch")
+    smtp.refusal = answer_code
+
+    Outreach().start()
+
+    assert smtp.messages == []
+    assert bool(contacts.get_contacted()) is remembered
+
+
+def test_every_email_tells_how_to_opt_out(project, smtp, web, answer):
+    web.pages["/"] = (200, "info@hotel.ch")
+    project.scrape_rows(("Adler", web.url + "/"))
+
+    Outreach().start()
+
+    message = smtp.messages[0][1]
+    assert message["List-Unsubscribe"] == (
+        "<mailto:sender@shop.ch?subject=unsubscribe%20info%40hotel.ch>"
+    )
+    for kind in ("plain", "html"):
+        assert 'reply with "unsubscribe"' in message.get_body((kind,)).get_content()
+    html_body = message.get_body(("html",)).get_content()
+    assert html_body.index("unsubscribe") < html_body.index("</body>")
+
+
+@pytest.mark.parametrize("body", [
+    "<p>Click to unsubscribe</p>", "<p>Kein Interesse? Hier abmelden.</p>", "Reply to opt out",
+    "<p>Pour vous désinscrire, répondez.</p>",
+])
+def test_a_body_with_an_own_opt_out_stays_unchanged(body):
+    assert outreach_module.add_opt_out_line(body) == body
+
+
+@pytest.mark.parametrize("body", ["<p>Hi</p>", "Hi", "<style>.unsubscribe {}</style><p>Hi</p>"])
+def test_a_body_without_an_opt_out_gets_one(body):
+    changed = outreach_module.add_opt_out_line(body)
+    assert changed.startswith(body)
+    assert "unsubscribe" in html_to_text(changed)
 
 
 # SMTP (#228)

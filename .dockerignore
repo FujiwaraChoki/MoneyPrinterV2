@@ -1,0 +1,9 @@
+# Only what the image needs, so that no key, draft or profile can end up in it
+*
+!LICENSE
+!config.example.json
+!fonts
+!requirements.txt
+!scripts
+!src
+**/__pycache__

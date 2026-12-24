@@ -8,6 +8,13 @@ This document outlines the features that need to be implemented in MPV2.
 - [ ] Item Flipping (such as sneakers)
 - [ ] Create a Short based on long-form content
 - [x] Subtitles for Shorts
+- [x] Dashboard in the browser
+- [x] Drafts: review and edit a Short before it is published
+- [x] Schedules that are kept after a restart
+- [x] Sign in with ChatGPT
+- [x] Other language models, image services and voices
+- [x] Voices for other languages than English
+- [x] Docker
 
 ## Adding a new feature
 

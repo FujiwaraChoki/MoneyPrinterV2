@@ -7,16 +7,12 @@ from contextlib import contextmanager
 from typing import Callable, List
 
 from config import ROOT_DIR
+from locks import ProcessLock
 from status import warning
-
-if os.name == "nt":
-    import msvcrt
-else:
-    import fcntl
 
 # Without these fields an account cannot be used
 REQUIRED_ACCOUNT_FIELDS = {
-    "youtube": ("id", "firefox_profile", "niche"),
+    "youtube": ("id", "niche"),
     "twitter": ("id", "firefox_profile", "topic"),
 }
 
@@ -79,11 +75,20 @@ def get_provider_cache_path(provider: str) -> str:
 
     raise ValueError(f"Unsupported provider '{provider}'. Expected 'twitter' or 'youtube'.")
 
+def get_schedules_cache_path() -> str:
+    """
+    Gets the path to the file with the scheduled jobs.
+
+    Returns:
+        path (str): The path to the schedules file
+    """
+    return os.path.join(get_cache_path(), 'schedules.json')
+
 @contextmanager
-def _locked(cache_path: str):
+def locked(cache_path: str):
     """
     Holds an exclusive lock on a cache file, across threads and processes
-    (the menu and the CRON jobs use the same files). Can be nested.
+    (the menu, the dashboard and the CRON jobs use the same files). Can be nested.
 
     Args:
         cache_path (str): The path to the cache file
@@ -93,31 +98,15 @@ def _locked(cache_path: str):
             yield
             return
 
-        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-
         # The cache file itself gets replaced on every write, so the lock needs its own file
-        with open(f"{cache_path}.lock", "a+", encoding="utf-8") as lock_file:
-            if os.name == "nt":
-                while True:
-                    try:
-                        lock_file.seek(0)
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError:
-                        time.sleep(0.05)
-            else:
-                fcntl.flock(lock_file, fcntl.LOCK_EX)
-
-            _locked_paths.add(cache_path)
-            try:
-                yield
-            finally:
-                _locked_paths.discard(cache_path)
-                if os.name == "nt":
-                    lock_file.seek(0)
-                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    fcntl.flock(lock_file, fcntl.LOCK_UN)
+        lock = ProcessLock(f"{cache_path}.lock")
+        lock.acquire()
+        _locked_paths.add(cache_path)
+        try:
+            yield
+        finally:
+            _locked_paths.discard(cache_path)
+            lock.release()
 
 def _set_aside_corrupt_file(cache_path: str) -> None:
     """
@@ -173,9 +162,9 @@ def _read_cache(cache_path: str, key: str) -> dict:
     content.setdefault(key, [])
     return content
 
-def _write_cache(cache_path: str, content: dict) -> None:
+def write_json(cache_path: str, content: dict) -> None:
     """
-    Writes a cache file atomically. The lock must be held.
+    Writes a JSON file atomically. The lock of the file must be held.
 
     Args:
         cache_path (str): The path to the cache file
@@ -195,7 +184,7 @@ def _write_cache(cache_path: str, content: dict) -> None:
 
     os.replace(temp_path, cache_path)
 
-def _load_entries(cache_path: str, key: str) -> List[dict]:
+def load_entries(cache_path: str, key: str) -> List[dict]:
     """
     Gets the entries of a cache file.
 
@@ -206,11 +195,11 @@ def _load_entries(cache_path: str, key: str) -> List[dict]:
     Returns:
         entries (List[dict]): The entries
     """
-    with _locked(cache_path):
+    with locked(cache_path):
         return _read_cache(cache_path, key)[key]
 
 @contextmanager
-def _editing_entries(cache_path: str, key: str):
+def editing_entries(cache_path: str, key: str):
     """
     Yields the entries of a cache file for in-place editing and saves them
     afterwards. Nothing is saved if the block raises.
@@ -219,10 +208,10 @@ def _editing_entries(cache_path: str, key: str):
         cache_path (str): The path to the cache file
         key (str): The key holding the list of entries
     """
-    with _locked(cache_path):
+    with locked(cache_path):
         content = _read_cache(cache_path, key)
         yield content[key]
-        _write_cache(cache_path, content)
+        write_json(cache_path, content)
 
 def get_accounts(provider: str) -> List[dict]:
     """
@@ -234,7 +223,7 @@ def get_accounts(provider: str) -> List[dict]:
     Returns:
         account (List[dict]): The accounts
     """
-    return _load_entries(get_provider_cache_path(provider), "accounts")
+    return load_entries(get_provider_cache_path(provider), "accounts")
 
 def check_account(provider: str, account: dict) -> None:
     """
@@ -255,6 +244,8 @@ def check_account(provider: str, account: dict) -> None:
     account["nickname"] = account.get("nickname") or account.get("id") or "unnamed"
     if provider == "youtube":
         account["language"] = account.get("language") or "English"
+        # Only needed to publish, see accounts.check_firefox_access()
+        account["firefox_profile"] = account.get("firefox_profile") or ""
 
     missing = [field for field in REQUIRED_ACCOUNT_FIELDS[provider] if account.get(field) is None]
 
@@ -292,7 +283,7 @@ def add_account(provider: str, account: dict) -> None:
     Returns:
         None
     """
-    with _editing_entries(get_provider_cache_path(provider), "accounts") as accounts:
+    with editing_entries(get_provider_cache_path(provider), "accounts") as accounts:
         accounts.append(account)
 
 def update_account(provider: str, account_id: str, mutate: Callable[[dict], None]) -> None:
@@ -312,7 +303,7 @@ def update_account(provider: str, account_id: str, mutate: Callable[[dict], None
     Raises:
         KeyError: If the account does not exist
     """
-    with _editing_entries(get_provider_cache_path(provider), "accounts") as accounts:
+    with editing_entries(get_provider_cache_path(provider), "accounts") as accounts:
         for account in accounts:
             if account.get("id") == account_id:
                 mutate(account)
@@ -322,7 +313,7 @@ def update_account(provider: str, account_id: str, mutate: Callable[[dict], None
 
 def remove_account(provider: str, account_id: str) -> None:
     """
-    Removes an account from the cache.
+    Removes an account from the cache, together with its scheduled jobs.
 
     Args:
         provider (str): The provider to remove the account from ("twitter" or "youtube")
@@ -331,8 +322,15 @@ def remove_account(provider: str, account_id: str) -> None:
     Returns:
         None
     """
-    with _editing_entries(get_provider_cache_path(provider), "accounts") as accounts:
+    with editing_entries(get_provider_cache_path(provider), "accounts") as accounts:
         accounts[:] = [account for account in accounts if account.get("id") != account_id]
+
+    if os.path.exists(get_schedules_cache_path()):
+        with editing_entries(get_schedules_cache_path(), "schedules") as schedules:
+            schedules[:] = [
+                schedule for schedule in schedules
+                if not isinstance(schedule, dict) or schedule.get("account_id") != account_id
+            ]
 
 def get_products() -> List[dict]:
     """
@@ -341,7 +339,7 @@ def get_products() -> List[dict]:
     Returns:
         products (List[dict]): The products
     """
-    return _load_entries(get_afm_cache_path(), "products")
+    return load_entries(get_afm_cache_path(), "products")
 
 def add_product(product: dict) -> None:
     """
@@ -353,8 +351,23 @@ def add_product(product: dict) -> None:
     Returns:
         None
     """
-    with _editing_entries(get_afm_cache_path(), "products") as products:
+    with editing_entries(get_afm_cache_path(), "products") as products:
         products.append(product)
+
+def remove_product(product_id: str) -> bool:
+    """
+    Removes an affiliate product from the cache.
+
+    Args:
+        product_id (str): The ID of the product to remove
+
+    Returns:
+        removed (bool): False if there is no such product
+    """
+    with editing_entries(get_afm_cache_path(), "products") as products:
+        count = len(products)
+        products[:] = [product for product in products if product.get("id") != product_id]
+        return len(products) < count
 
 def get_results_cache_path() -> str:
     """

@@ -16,6 +16,8 @@ OPTIONS = [
     "Twitter Bot",
     "Affiliate Marketing",
     "Outreach",
+    "Drafts",
+    "Open Dashboard",
     "Quit"
 ]
 
@@ -30,6 +32,8 @@ TWITTER_CRON_OPTIONS = [
     "Once a day",
     "Twice a day",
     "Thrice a day",
+    "At other times",
+    "Remove the CRON Job",
     "Quit"
 ]
 
@@ -45,10 +49,23 @@ YOUTUBE_CRON_OPTIONS = [
     "Once a day",
     "Twice a day",
     "Thrice a day",
+    "At other times",
+    "Remove the CRON Job",
+    "Quit"
+]
+
+DRAFT_OPTIONS = [
+    "Show details",
+    "Publish",
+    "Edit title and description",
+    "Delete",
     "Quit"
 ]
 
 # YouTube Section
+CHECK_STUDIO_MESSAGE = (
+    "The video may be online already, so check YouTube Studio before you publish it again."
+)
 YOUTUBE_STUDIO_URL = "https://studio.youtube.com"
 YOUTUBE_FILE_INPUT_SELECTOR = "ytcp-uploads-file-picker input[type='file']"
 YOUTUBE_TEXTBOX_ID = "textbox"
@@ -58,7 +75,6 @@ YOUTUBE_SUGGESTION_SELECTOR = "[id^='social-suggestion-']"
 YOUTUBE_MADE_FOR_KIDS_NAME = "VIDEO_MADE_FOR_KIDS_MFK"
 YOUTUBE_NOT_MADE_FOR_KIDS_NAME = "VIDEO_MADE_FOR_KIDS_NOT_MFK"
 YOUTUBE_NEXT_BUTTON_ID = "next-button"
-YOUTUBE_VISIBILITY_NAME = "UNLISTED"
 YOUTUBE_DONE_BUTTON_ID = "done-button"
 YOUTUBE_UPLOAD_PROGRESS_SELECTOR = "ytcp-video-upload-progress"
 YOUTUBE_UPLOAD_ERROR_SELECTOR = "ytcp-uploads-dialog .error-short"

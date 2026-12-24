@@ -1,3 +1,5 @@
 pytest>=8
 pytest-xdist>=3.6
 ruff>=0.8
+# Used by the test client of Starlette
+httpx2>=2.18

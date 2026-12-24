@@ -1,19 +1,23 @@
 # Python 3.12 only: kittentts depends on misaki/spacy, which have no 3.13+ wheels.
 termcolor>=2.4
-schedule>=1.2
 requests>=2.32
 prettytable>=3.10
+jsonschema>=4.20
+# Verifies who signed in with ChatGPT
+PyJWT[crypto]>=2.9,<3
 kittentts @ https://github.com/KittenML/KittenTTS/releases/download/0.8.1/kittentts-0.8.1-py3-none-any.whl
+edge-tts>=7.2,<8
 soundfile>=0.12
 # Selenium 4 ships Selenium Manager, which fetches a matching geckodriver by itself.
 selenium>=4.25,<5
 ollama>=0.4,<1
-# MoviePy 2 renders text with Pillow, so ImageMagick is no longer needed.
-moviepy>=2.2,<3
-Pillow>=10.0.0
+# Brings its own FFmpeg, so nothing has to be installed besides the Python packages.
+imageio-ffmpeg>=0.5
+numpy>=1.26
+Pillow>=10.1
 assemblyai>=0.40
 faster-whisper>=1.2,<2
 # faster-whisper 1.2 passes metadata_errors to av.open(), which PyAV 19 removed.
 av>=11,<19
-srt>=3.5
-srt_equalizer>=0.1.10
+fastapi>=0.115
+uvicorn>=0.30

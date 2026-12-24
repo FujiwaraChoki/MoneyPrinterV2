@@ -94,7 +94,9 @@ class PostBridgeConfigTests(unittest.TestCase):
                     self.assertEqual(config.get_post_bridge_config()["api_key"], "")
 
 
-class ConfigFileTests(unittest.TestCase):
+class ConfigFolderTestCase(unittest.TestCase):
+    """Gives every test its own folder for config.json."""
+
     def setUp(self) -> None:
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
@@ -112,6 +114,8 @@ class ConfigFileTests(unittest.TestCase):
         with open(os.path.join(self.root, "config.json"), "wb") as handle:
             handle.write(content)
 
+
+class ConfigFileTests(ConfigFolderTestCase):
     def assert_config_error(self) -> str:
         with self.assertRaises(config.ConfigError) as context:
             config.get_verbose()
@@ -180,8 +184,34 @@ class ConfigFileTests(unittest.TestCase):
             "verbose": config.get_verbose,
             "firefox_profile": config.get_firefox_profile_path,
             "headless": config.get_headless,
+            "llm_provider": config.get_llm_provider,
             "ollama_base_url": config.get_ollama_base_url,
             "ollama_model": config.get_ollama_model,
+            "chatgpt_model": config.get_chatgpt_model,
+            "openai_api_key": config.get_openai_api_key,
+            "openai_model": config.get_openai_model,
+            "openrouter_api_key": config.get_openrouter_api_key,
+            "openrouter_model": config.get_openrouter_model,
+            "groq_api_key": config.get_groq_api_key,
+            "groq_model": config.get_groq_model,
+            "custom_llm_base_url": config.get_custom_llm_base_url,
+            "custom_llm_api_key": config.get_custom_llm_api_key,
+            "custom_llm_model": config.get_custom_llm_model,
+            "image_provider": config.get_image_provider,
+            "openai_image_base_url": config.get_openai_image_base_url,
+            "openai_image_api_key": config.get_openai_image_api_key,
+            "openai_image_model": config.get_openai_image_model,
+            "openai_image_size": config.get_openai_image_size,
+            "pexels_api_key": config.get_pexels_api_key,
+            "tts_provider": config.get_tts_provider,
+            "edge_tts_voice": config.get_edge_tts_voice,
+            "openai_tts_base_url": config.get_openai_tts_base_url,
+            "openai_tts_api_key": config.get_openai_tts_api_key,
+            "openai_tts_model": config.get_openai_tts_model,
+            "openai_tts_voice": config.get_openai_tts_voice,
+            "youtube_visibility": config.get_youtube_visibility,
+            "caption_style": config.get_caption_style,
+            "dashboard_password": config.get_dashboard_password,
             "twitter_language": config.get_twitter_language,
             "nanobanana2_api_base_url": config.get_nanobanana2_api_base_url,
             "nanobanana2_api_key": config.get_nanobanana2_api_key,
@@ -195,6 +225,8 @@ class ConfigFileTests(unittest.TestCase):
             "scraper_timeout": config.get_scraper_timeout,
             "outreach_message_subject": config.get_outreach_message_subject,
             "outreach_message_body_file": config.get_outreach_message_body_file,
+            "outreach_max_emails": config.get_outreach_max_emails,
+            "outreach_email_pause": config.get_outreach_email_pause,
             "tts_voice": config.get_tts_voice,
             "assembly_ai_api_key": config.get_assemblyai_api_key,
             "stt_provider": config.get_stt_provider,
@@ -207,7 +239,8 @@ class ConfigFileTests(unittest.TestCase):
         self.assertEqual(set(getters), set(config.DEFAULTS))
 
         with patch.dict(os.environ):
-            os.environ.pop("GEMINI_API_KEY", None)
+            for name in ("GEMINI", "OPENAI", "OPENROUTER", "GROQ", "PEXELS"):
+                os.environ.pop(f"{name}_API_KEY", None)
             for content in ({}, dict.fromkeys(config.DEFAULTS)):
                 self.write(content)
                 for key, getter in getters.items():
@@ -221,6 +254,60 @@ class ConfigFileTests(unittest.TestCase):
         for key, value in config.DEFAULTS.items():
             with self.subTest(key):
                 self.assertEqual(example[key], value)
+
+    def test_every_api_key_is_listed_as_secret(self) -> None:
+        with open(os.path.join(ROOT_DIR, "config.example.json"), encoding="utf-8") as handle:
+            example = json.load(handle)
+
+        paths = set()
+        for key, value in example.items():
+            children = [f"{key}.{child}" for child in value] if isinstance(value, dict) else [key]
+            paths.update(path for path in children if path.endswith(("_key", "password")))
+        self.assertEqual(set(config.SECRET_KEYS), paths)
+
+    def test_unknown_choices_are_explained(self) -> None:
+        getters = {
+            "llm_provider": config.get_llm_provider,
+            "image_provider": config.get_image_provider,
+            "tts_provider": config.get_tts_provider,
+            "youtube_visibility": config.get_youtube_visibility,
+        }
+        for key, getter in getters.items():
+            with self.subTest(key):
+                self.write({key: "nope"})
+                with self.assertRaisesRegex(config.ConfigError, f"{key} 'nope'.*Use one of"):
+                    getter()
+                self.write({key: f" {config.DEFAULTS[key].upper()} "})
+                self.assertEqual(getter(), config.DEFAULTS[key])
+
+    def test_model_of_the_configured_provider(self) -> None:
+        for provider in config.LLM_PROVIDERS:
+            with self.subTest(provider):
+                key = "custom_llm_model" if provider == "custom" else f"{provider}_model"
+                self.write({"llm_provider": provider, key: "mine"})
+                self.assertEqual(config.get_llm_model(), "mine")
+
+    def test_openai_key_is_only_used_for_openai(self) -> None:
+        services = {
+            "openai_image": config.get_openai_image_api_key,
+            "openai_tts": config.get_openai_tts_api_key,
+        }
+        for service, getter in services.items():
+            with self.subTest(service), patch.dict(os.environ, {"OPENAI_API_KEY": "from-env"}):
+                self.write({"openai_api_key": "general"})
+                self.assertEqual(getter(), "general")
+                self.write({f"{service}_api_key": "own", "openai_api_key": "general"})
+                self.assertEqual(getter(), "own")
+                self.write({f"{service}_base_url": "http://localhost:1/v1", "openai_api_key": "g"})
+                self.assertEqual(getter(), "")
+
+    def test_shut_down_gemini_model_is_replaced(self) -> None:
+        for configured, expected in {
+            "gemini-3.1-flash-image-preview": "gemini-3.1-flash-image",
+            "gemini-3-pro-image": "gemini-3-pro-image",
+        }.items():
+            self.write({"nanobanana2_model": configured})
+            self.assertEqual(config.get_nanobanana2_model(), expected)
 
     def test_partial_email_settings_are_completed(self) -> None:
         self.write({"email": {"username": "me", "smtp_port": None}})
@@ -253,21 +340,116 @@ class ConfigFileTests(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(self.root, ".mp")))
         self.assertFalse(config.get_first_time_running())
 
-    def test_equalize_subtitles_outside_of_the_working_directory(self) -> None:
-        # The CRON job is not started from the project directory
-        path = os.path.join(self.root, "subtitles.srt")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write("1\n00:00:00,000 --> 00:00:04,000\nGrüße aus Zürich 🚀 extraordinarily\n\n")
 
-        config.equalize_subtitles(path, 10)
+class SaveConfigTests(ConfigFolderTestCase):
+    def read(self) -> dict:
+        with open(os.path.join(self.root, "config.json"), encoding="utf-8") as handle:
+            return json.load(handle)
 
-        with open(path, encoding="utf-8") as handle:
-            subtitles = list(config.srt.parse(handle.read()))
-        self.assertEqual(
-            [subtitle.content for subtitle in subtitles],
-            ["Grüße aus", "Zürich 🚀", "extraordinarily"],
+    def test_values_are_merged(self) -> None:
+        self.write(
+            {
+                "threads": 2,
+                "mine": "kept",
+                "email": {"username": "me", "password": "secret"},
+                "post_bridge": None,
+            }
         )
-        self.assertEqual(subtitles[-1].end.total_seconds(), 4)
+
+        config.save_config(
+            {
+                "threads": 4,
+                "email.username": "Zoë",
+                "email": {"smtp_port": 25},
+                "post_bridge.account_ids": [1, 2],
+                "verbose": None,
+            }
+        )
+
+        expected = {
+            "threads": 4,
+            "mine": "kept",
+            "email": {"username": "Zoë", "password": "secret", "smtp_port": 25},
+            "post_bridge": {"account_ids": [1, 2]},
+            "verbose": None,
+        }
+        self.assertEqual(self.read(), expected)
+        self.assertEqual(list(self.read())[:4], ["threads", "mine", "email", "post_bridge"])
+        # The cached config is updated as well, and None means the default
+        self.assertEqual(config.get_threads(), 4)
+        self.assertTrue(config.get_verbose())
+        self.assertEqual(os.listdir(self.root).count("config.json"), 1)
+        self.assertEqual(sorted(os.listdir(self.root)), [".mp", "config.json"])
+
+    def test_invalid_file_is_not_overwritten(self) -> None:
+        for content in (b'{"threads": 2,}', b"", b"[]", b"\xff"):
+            with self.subTest(content):
+                self.write(content)
+                with self.assertRaises(config.ConfigError):
+                    config.save_config({"threads": 4})
+                with open(os.path.join(self.root, "config.json"), "rb") as handle:
+                    self.assertEqual(handle.read(), content)
+
+    def test_missing_file_is_not_created(self) -> None:
+        with self.assertRaises(config.ConfigError):
+            config.save_config({"threads": 4})
+        self.assertFalse(os.path.exists(os.path.join(self.root, "config.json")))
+
+    def test_values_that_are_not_json_change_nothing(self) -> None:
+        self.write({"threads": 2})
+        for value in (object(), float("nan")):
+            with self.assertRaises((TypeError, ValueError)):
+                config.save_config({"threads": value})
+        self.assertEqual(self.read(), {"threads": 2})
+        # The lock is free again
+        config.save_config({"threads": 3})
+        self.assertEqual(self.read(), {"threads": 3})
+
+    def test_failed_write_keeps_the_file(self) -> None:
+        self.write({"threads": 2})
+        with patch.object(config.os, "replace", side_effect=OSError(28, "No space left")):
+            with self.assertRaisesRegex(config.ConfigError, "No space left"):
+                config.save_config({"threads": 4})
+        self.assertEqual(self.read(), {"threads": 2})
+        self.assertEqual(sorted(os.listdir(self.root)), [".mp", "config.json"])
+
+    @unittest.skipIf(os.name == "nt", "needs POSIX permissions and links")
+    def test_permissions_and_links_are_kept(self) -> None:
+        self.write({"threads": 2})
+        path = os.path.join(self.root, "config.json")
+        target = os.path.join(self.root, "real.json")
+        os.rename(path, target)
+        os.chmod(target, 0o640)
+        os.symlink(target, path)
+
+        config.save_config({"threads": 4})
+
+        self.assertTrue(os.path.islink(path))
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
+        self.assertEqual(self.read(), {"threads": 4})
+
+    def test_concurrent_writers_lose_nothing(self) -> None:
+        self.write({"email": {"username": "me"}})
+        code = (
+            "import sys, threading; sys.path.insert(0, sys.argv[1]); import config\n"
+            "config.ROOT_DIR = sys.argv[2]\n"
+            "def save(thread):\n"
+            "    for number in range(10):\n"
+            "        config.save_config({f'values.{sys.argv[3]}-{thread}-{number}': number})\n"
+            "threads = [threading.Thread(target=save, args=(name,)) for name in 'ab']\n"
+            "[thread.start() for thread in threads]\n"
+            "[thread.join() for thread in threads]\n"
+        )
+        writers = [
+            subprocess.Popen([sys.executable, "-c", code, SRC_DIR, self.root, str(number)])
+            for number in range(4)
+        ]
+        # Readers never see a half-written file
+        while any(writer.poll() is None for writer in writers):
+            self.assertEqual(config.get_email_credentials()["username"], "me")
+
+        self.assertEqual([writer.returncode for writer in writers], [0] * 4)
+        self.assertEqual(len(self.read()["values"]), 4 * 2 * 10)
 
 
 class ProjectTests(unittest.TestCase):

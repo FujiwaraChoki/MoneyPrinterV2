@@ -1,20 +1,24 @@
 # Twitter Bot
 
-This bot is designed to automate the process of growing a Twitter account. Once you created a new account in MPV2, provide the path to the [Firefox profile](./Configuration.md#firefox-profile) that is logged in to X (Twitter), and the bot will post tweets about the topic you provided during the account creation.
+The bot writes posts about the topic of an account and publishes them on X (Twitter) with Firefox.
 
-## Relevant Configuration
+## Setup
 
-In your `config.json`, you need the following attributes filled out, so that the bot can function correctly.
+Choose a language model, for example your [ChatGPT plan](./Configuration.md#chatgpt), and set `twitter_language` to the language of your posts. Then create a Twitter account in MPV2, in the dashboard, the menu or with `python src/cli.py accounts add`:
 
-```json
-{
-  "twitter_language": "Any Language, formatting doesn't matter",
-  "headless": true,
-  "ollama_base_url": "http://127.0.0.1:11434",
-  "ollama_model": "llama3.2:3b"
-}
-```
+| Field | Description |
+| --- | --- |
+| Nickname | The name of the account in MPV2. |
+| Firefox profile | The [profile](./Configuration.md#firefox-profile) that is logged in to X. |
+| Topic | What the account posts about. |
+| Voice and style | Optional, e.g. `short sentences, no jokes`. |
 
-## Scheduled posts
+## Posting
 
-**Setup CRON Job** posts once, twice (10:00 and 16:00) or three times (08:00, 12:00 and 18:00) a day. The jobs only run while MPV2 is open, and are gone once you quit it. If you quit with **Quit** while a job is running, MPV2 waits for it to finish. Ctrl+C at a menu question stops it.
+In the dashboard and with `python src/cli.py tweet create`, you see the text before it is posted. **Post something** in the menu writes and publishes a post right away.
+
+The bot knows the latest posts of the account and avoids repeating them. Posts have at most 280 characters, counted like X does.
+
+## Schedules
+
+A schedule posts every day at the times you choose, without asking. You can set it up in the dashboard, with **Setup CRON Job** in the menu, or with `python src/cli.py schedule add`. Schedules are saved, but they only run while MPV2 is open: the menu, the dashboard or `python src/cli.py schedule run`.

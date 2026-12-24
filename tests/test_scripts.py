@@ -16,6 +16,20 @@ import preflight_local
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the scripts need bash")
 
+COPIED_FILES = [
+    "requirements.txt",
+    "scripts/setup_local.sh",
+    "scripts/preflight_local.py",
+    "src/api_client.py",
+    "src/config.py",
+    "src/image_provider.py",
+    "src/chatgpt.py",
+    "src/llm_provider.py",
+    "src/locks.py",
+    "src/status.py",
+    "src/classes/Tts.py",
+]
+
 # Runs the interpreter of the tests, but never installs packages.
 FAKE_PYTHON = """#!/bin/sh
 case "$1 $2" in
@@ -42,12 +56,17 @@ def make_executable(path, content):
 
 @pytest.fixture
 def ollama():
+    """A local server that answers like Ollama, and to all other paths as well."""
     models = ["llama3.2:3b", "qwen3:14b"]
+    responses = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            body = json.dumps({"models": [{"name": name} for name in models]}).encode()
-            self.send_response(200)
+            server.requests.append(self.path)
+            default = (200, {"models": [{"name": name} for name in models]})
+            status, content = responses.get(self.path.split("?")[0], default)
+            body = json.dumps(content).encode()
+            self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -56,7 +75,7 @@ def ollama():
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.models = models
+    server.models, server.responses, server.requests = models, responses, []
     server.url = f"http://127.0.0.1:{server.server_port}"
     threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
     yield server
@@ -73,7 +92,7 @@ class Checkout:
         self.bin = directory / "bin"
         self.pip_log = directory / "pip.log"
         self.home.mkdir()
-        for name in ("scripts/setup_local.sh", "scripts/preflight_local.py", "src/config.py"):
+        for name in COPIED_FILES:
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(os.path.join(ROOT_DIR, name), self.root / name)
         with open(os.path.join(ROOT_DIR, "config.example.json"), encoding="utf-8") as file:
@@ -176,6 +195,14 @@ def test_setup_keeps_the_configured_values(checkout):
     assert (checkout.root / "config.json").read_bytes() == before
 
 
+def test_setup_does_not_choose_a_model_for_another_provider(checkout):
+    checkout.add_python("python3.12")
+    checkout.write_config(llm_provider="groq")
+    result = checkout.setup()
+    assert result.returncode == 0, result.stderr
+    assert checkout.read_config()["ollama_model"] == ""
+
+
 def test_setup_reports_a_broken_config(checkout):
     checkout.add_python("python3.12")
     (checkout.root / "config.json").write_text("{")
@@ -246,9 +273,10 @@ def test_preflight_passes(checkout):
 @pytest.mark.parametrize(
     "changes, expected",
     [
+        ({"ollama_model": ""}, "ollama_model is not configured, and only the menu asks for a model"),
         ({"ollama_model": "missing:1b"}, "ollama_model 'missing:1b' is not installed"),
-        ({"ollama_base_url": "http://127.0.0.1:9"}, "Ollama is not reachable"),
-        ({"nanobanana2_api_key": ""}, "nanobanana2_api_key is empty"),
+        ({"ollama_base_url": "http://127.0.0.1:9"}, "Ollama is not running at http://127.0.0.1:9"),
+        ({"nanobanana2_api_key": ""}, "nanobanana2_api_key is not configured"),
         ({"stt_provider": "third_party_assemblyai"}, "assembly_ai_api_key is empty"),
         ({"stt_provider": "whisper"}, "Unknown stt_provider 'whisper'"),
     ],
@@ -260,6 +288,14 @@ def test_preflight_reports_blocking_issues(checkout, changes, expected):
     assert "[FAIL]" in result.stdout and expected in result.stdout
 
 
+def test_preflight_accepts_the_only_model(checkout, ollama):
+    checkout.write_config(ollama_model="", nanobanana2_api_key="k")
+    ollama.responses["/api/tags"] = (200, {"models": [{"name": "only:1b"}]})
+    result = checkout.preflight()
+    assert result.returncode == 0, result.stdout
+    assert "the only model is used: only:1b" in result.stdout
+
+
 def test_preflight_suggests_the_detected_profile(checkout):
     profile = checkout.add_profile(".config/mozilla/firefox")
     checkout.write_config(nanobanana2_api_key="k")
@@ -268,8 +304,90 @@ def test_preflight_suggests_the_detected_profile(checkout):
 
 
 def test_preflight_uses_the_api_key_from_the_environment(checkout):
-    checkout.write_config()
+    checkout.write_config(ollama_model="qwen3:14b")
     assert checkout.preflight(GEMINI_API_KEY="k").returncode == 0
+
+
+@pytest.fixture
+def cloud(checkout, ollama):
+    """Settings that do not need Ollama, Gemini or KittenTTS."""
+    ollama.responses["/v1/models"] = (200, {"data": [{"id": "llama"}]})
+    ollama.responses["/v1/models/sd-turbo"] = (200, {"id": "sd-turbo"})
+    return {
+        "firefox_profile": str(checkout.home),
+        "ollama_base_url": "http://127.0.0.1:9",
+        "llm_provider": "custom",
+        "custom_llm_base_url": f"{ollama.url}/v1",
+        "custom_llm_model": "llama",
+        "image_provider": "openai",
+        "openai_image_base_url": f"{ollama.url}/v1",
+        "openai_image_model": "sd-turbo",
+        "tts_provider": "edge",
+    }
+
+
+def test_preflight_only_checks_the_configured_providers(checkout, ollama, cloud):
+    checkout.write_config(**cloud)
+    result = checkout.preflight()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[WARN]" not in result.stdout
+    for line in ("llm_provider=custom, model llama", "image_provider=openai", "tts_provider=edge"):
+        assert f"[OK] {line}" in result.stdout
+    assert ollama.requests == ["/v1/models", "/v1/models/sd-turbo"]
+
+
+@pytest.mark.parametrize(
+    "changes, expected",
+    [
+        ({"llm_provider": "groq"}, "groq_api_key is not configured"),
+        ({"llm_provider": "claude"}, "Unknown llm_provider 'claude'"),
+        ({"custom_llm_base_url": "http://127.0.0.1:9/v1"}, "nothing is running at"),
+        ({"image_provider": "pexels"}, "pexels_api_key is not configured"),
+        ({"image_provider": "gemini"}, "nanobanana2_api_key is not configured"),
+        ({"tts_provider": "openai"}, "openai_tts_model is not configured"),
+        ({"tts_provider": "espeak"}, "Unknown tts_provider 'espeak'"),
+    ],
+)
+def test_preflight_reports_problems_of_other_providers(checkout, cloud, changes, expected):
+    checkout.write_config(**{**cloud, **changes})
+    result = checkout.preflight()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "1 blocking issue" in result.stdout
+    assert expected in result.stdout
+
+
+def test_preflight_tries_the_gemini_key(checkout, ollama, cloud):
+    error = {"message": "API key not valid", "details": [{"reason": "API_KEY_INVALID"}]}
+    path = f"/models/{checkout.example['nanobanana2_model']}"
+    ollama.responses[path] = (400, {"error": error})
+    checkout.write_config(**{**cloud, "image_provider": "gemini", "nanobanana2_api_key": "my-key"})
+    result = checkout.preflight()
+    assert result.returncode == 1
+    assert "HTTP 400 API key not valid" in result.stdout
+    assert "my-key" not in result.stdout + result.stderr
+
+    # An outage does not mean that the settings are wrong
+    ollama.responses[path] = (503, {})
+    result = checkout.preflight()
+    assert result.returncode == 0
+    assert "[WARN] image_provider=gemini could not be checked" in result.stdout
+
+
+def test_preflight_checks_the_languages_of_the_accounts(checkout, cloud):
+    accounts = [{"language": "English"}, {"language": "German"}, {"language": "Klingon"}]
+    (checkout.root / ".mp").mkdir()
+    cache = checkout.root / ".mp" / "youtube.json"
+    cache.write_text(json.dumps({"accounts": accounts}))
+    checkout.write_config(**cloud)
+    result = checkout.preflight()
+    assert result.returncode == 1
+    assert "No Edge voice is known for the language 'Klingon'" in result.stdout
+
+    cache.write_text(json.dumps({"accounts": accounts[:2]}))
+    checkout.write_config(**{**cloud, "tts_provider": "kitten"})
+    result = checkout.preflight()
+    assert result.returncode == 0
+    assert "[WARN] KittenTTS only speaks English, but there is an account in German" in result.stdout
 
 
 @pytest.mark.parametrize("content", [None, "{"])
@@ -293,9 +411,15 @@ def test_preflight_checks_the_python_version_first(monkeypatch, capsys):
 
 def test_preflight_detects_outdated_packages(monkeypatch, capsys):
     """#117, #137: an old environment only failed later, with an ImportError."""
-    monkeypatch.setattr(preflight_local.metadata, "version", lambda name: "1.0.3")
+    get_version = preflight_local.metadata.version
+    monkeypatch.setattr(
+        preflight_local.metadata,
+        "version",
+        lambda name: "3.141.0" if name == "selenium" else get_version(name),
+    )
     assert preflight_local.main() == 1
-    assert "MoviePy 1.0.3 is too old" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "wrong version: selenium 3.141.0 (needs <5,>=4.25)." in output
 
 
 def test_preflight_lists_missing_packages(monkeypatch, capsys):
@@ -314,5 +438,7 @@ def test_every_requirement_is_checked():
             if line.strip() and not line.startswith("#")
         ]
     # av is a dependency of faster-whisper that is only pinned
-    expected = {"pil" if name == "pillow" else name for name in names} - {"av"}
+    modules = {"pillow": "pil", "pyjwt[crypto]": "jwt"}
+    expected = {modules.get(name, name) for name in names} - {"av"}
+    assert "requests" in expected
     assert {name.lower() for name in preflight_local.REQUIRED_MODULES} == expected

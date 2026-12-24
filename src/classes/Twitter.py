@@ -4,6 +4,7 @@ import time
 
 from typing import List, Optional
 from datetime import datetime
+from difflib import SequenceMatcher
 from urllib.parse import urlparse
 from termcolor import colored
 from selenium import webdriver
@@ -27,7 +28,7 @@ from constants import (
     TWITTER_TEXTBOX_SELECTOR,
     TWITTER_TOAST_SELECTOR,
 )
-from llm_provider import generate_text
+from llm_provider import EmptyReplyError, LLMError, generate_json, generate_text
 from status import info, success, warning
 
 # X replaces every link by a t.co link of this length
@@ -40,6 +41,42 @@ LINK_PATTERN = re.compile(
     r"https?://[!-~]+|(?<![\w@.-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[!-~]*)?", re.IGNORECASE
 )
 LINK_TRAILING_PUNCTUATION = ".,!?;:'\")]}"
+
+CANDIDATE_COUNT = 3
+MAX_GENERATION_ATTEMPTS = 3
+
+CANDIDATES_SCHEMA = {
+    "type": "object",
+    "properties": {"posts": {"type": "array", "items": {"type": "string"}}},
+    "required": ["posts"],
+    "additionalProperties": False,
+}
+
+# How many of the last posts a new one is compared with, and how many the model sees
+RECENT_POSTS = 30
+RECENT_POSTS_IN_PROMPT = 8
+
+# From 0 (nothing in common) to 1 (equal)
+MAX_SIMILARITY = 0.6
+
+# A post with this penalty is only used if the model does not come up with a better one
+UNUSABLE_PENALTY = 100
+
+COMFORTABLE_LENGTH = (40, 240)
+MAX_HASHTAGS = 1
+MAX_EMOJI = 2
+
+# What makes a post sound like it was written by a machine
+CLICHES = (
+    "game changer", "game-changer", "dive in", "dive into", "deep dive", "delve",
+    "unlock the", "unlock your", "unleash", "supercharge", "revolutioni", "elevate your",
+    "fast-paced world", "in today's world", "digital age", "the future of", "the future is",
+    "buckle up", "let that sink in", "here's the thing", "look no further", "embark on",
+    "take it to the next level", "next level", "the power of", "a testament to", "tapestry",
+    "ever wondered", "did you know", "say goodbye to", "stay tuned", "it's not just",
+)
+
+EMOJI_PATTERN = re.compile("[\U0001f300-\U0001faff\u2600-\u27bf]")
 
 
 def _weighted_length(text: str) -> int:
@@ -211,6 +248,87 @@ def _without_spaces(text: str) -> str:
     return re.sub(r"[\s\u200b\ufeff]+", "", text)
 
 
+def _clean_candidate(text: str) -> str:
+    """
+    Removes what models like to add around a post: markdown, quotes, numbers and labels.
+
+    Args:
+        text (str): The text from the model
+
+    Returns:
+        text (str): The post, shortened to the limit of X
+    """
+    text = _clean_text(text.replace("*", ""))
+    text = re.sub(r"^(?:\d+[.)]\s+|(?:tweet|post)(?:\s*\d+)?\s*:\s*)", "", text, flags=re.IGNORECASE)
+
+    for opening, closing in ('""', "''", "\u201c\u201d", "\u201e\u201c", "\u00ab\u00bb"):
+        inner = text[1:-1]
+        # Not for a post that starts and ends with two different quotations
+        if len(text) >= 2 and text[0] == opening and text[-1] == closing and opening not in inner:
+            text = inner.strip()
+
+    return shorten_tweet(text)
+
+
+def _get_similarity(text: str, other: str) -> float:
+    """
+    Compares two posts, ignoring case, links and punctuation.
+
+    Args:
+        text (str): A post
+        other (str): Another post
+
+    Returns:
+        similarity (float): From 0 (nothing in common) to 1 (equal)
+    """
+    first, second = (
+        re.findall(r"\w+", LINK_PATTERN.sub(" ", post.lower())) for post in (text, other)
+    )
+    if not first or not second:
+        return 0.0
+
+    # The order of the letters works for languages without spaces, the words find a post
+    # that says the same in another order
+    letters = SequenceMatcher(None, " ".join(first), " ".join(second), autojunk=False).ratio()
+    words = len(set(first) & set(second)) / len(set(first) | set(second))
+
+    # Unrelated texts in the same language already share many letters
+    return max(words, letters if letters > 0.75 else 0.0)
+
+
+def rate_post(text: str, recent_posts: List[str]) -> int:
+    """
+    Rates a generated post with simple rules.
+
+    Args:
+        text (str): The post
+        recent_posts (List[str]): What the account posted before
+
+    Returns:
+        penalty (int): 0 is best. From UNUSABLE_PENALTY on, it should not be posted.
+    """
+    if not text:
+        return 2 * UNUSABLE_PENALTY
+
+    penalty = 0
+    if any(_get_similarity(text, post) > MAX_SIMILARITY for post in recent_posts):
+        penalty += UNUSABLE_PENALTY
+
+    lowered = text.lower().replace("\u2019", "'")
+    penalty += 3 * sum(cliche in lowered for cliche in CLICHES)
+    penalty += 2 * max(0, len(re.findall(r"(?<!\w)#\w+", text)) - MAX_HASHTAGS)
+    penalty += max(0, len(EMOJI_PATTERN.findall(text)) - MAX_EMOJI)
+
+    shortest, longest = COMFORTABLE_LENGTH
+    if not shortest <= get_tweet_length(text) <= longest:
+        penalty += 2
+    # shorten_tweet() had to cut it
+    if text.endswith("..."):
+        penalty += 3
+
+    return penalty
+
+
 class Twitter:
     """
     Class for the Bot, that grows a Twitter account.
@@ -224,7 +342,12 @@ class Twitter:
     ERROR_TOAST_TIMEOUT: float = 3
 
     def __init__(
-        self, account_uuid: str, account_nickname: str, fp_profile_path: str, topic: str
+        self,
+        account_uuid: str,
+        account_nickname: str,
+        fp_profile_path: str,
+        topic: str,
+        persona: str = "",
     ) -> None:
         """
         Initializes the Twitter Bot. The browser is started when it is needed.
@@ -233,6 +356,8 @@ class Twitter:
             account_uuid (str): The account UUID
             account_nickname (str): The account nickname
             fp_profile_path (str): The path to the Firefox profile
+            topic (str): What the account posts about
+            persona (str): The voice and style of the account, can be empty
 
         Returns:
             None
@@ -241,6 +366,7 @@ class Twitter:
         self.account_nickname: str = account_nickname
         self.fp_profile_path: str = fp_profile_path
         self.topic: str = topic
+        self.persona: str = (persona or "").strip()
         self.browser: Optional[webdriver.Firefox] = None
 
     def quit(self) -> None:
@@ -634,9 +760,75 @@ class Twitter:
 
         update_account("twitter", self.account_uuid, append_post)
 
+    def _build_instructions(self, recent_posts: List[str]) -> tuple[str, str]:
+        """
+        Builds the prompt for new posts.
+
+        Args:
+            recent_posts (List[str]): What the account posted before, newest last
+
+        Returns:
+            instructions (tuple[str, str]): The system prompt and the task
+        """
+        system = (
+            "You write posts for an X (Twitter) account, as the person behind it would. "
+            "Be specific and concrete, write plainly and never like an advertisement. Do not "
+            "invent personal experiences, numbers, studies or quotes."
+        )
+        if self.persona:
+            system += f"\n\nThe voice and style of the account:\n{self.persona}"
+
+        task = (
+            f"Generate a Twitter post about: {self.topic} in {get_twitter_language()}. "
+            f"The limit is 2 sentences and {COMFORTABLE_LENGTH[1]} characters. "
+            "Choose a specific sub-topic of the provided topic. Use no more than one hashtag, "
+            "no links and no common phrases like 'game changer' or 'dive in'."
+        )
+        if recent_posts:
+            previous = "\n".join(
+                f"- {' '.join(post.split())}" for post in recent_posts[-RECENT_POSTS_IN_PROMPT:]
+            )
+            task += f"\n\nThese posts are already online, write about something else:\n{previous}"
+
+        return system, task
+
+    def _request_candidates(self, system: str, task: str) -> List[str]:
+        """
+        Asks the model for several different posts in one request. Small models sometimes
+        cannot answer in the needed format, they are asked for a single post then.
+
+        Args:
+            system (str): The system prompt
+            task (str): What to write
+
+        Returns:
+            candidates (List[str]): The cleaned posts, empty if the model wrote nothing
+
+        Raises:
+            LLMError: If the model cannot be used
+        """
+        try:
+            reply = generate_json(
+                f"{task}\n\nWrite {CANDIDATE_COUNT} versions, each about a different sub-topic. "
+                'Answer with a JSON object: {"posts": ["...", "...", "..."]}',
+                CANDIDATES_SCHEMA,
+                system=system,
+            )
+            texts = reply["posts"]
+        except LLMError as e:
+            if get_verbose():
+                warning(f"No list of posts from the model, asking for a single one: {e}")
+            try:
+                texts = [generate_text(f"{task}\n\nOnly return the post.", system=system)]
+            except EmptyReplyError:
+                texts = []
+
+        return [text for text in map(_clean_candidate, texts) if text]
+
     def generate_post(self) -> str:
         """
-        Generates a post for the Twitter account based on the topic.
+        Generates a post for the Twitter account based on the topic. The model writes
+        several ones and the best is taken, see rate_post().
 
         Returns:
             post (str): The post
@@ -647,19 +839,28 @@ class Twitter:
         if get_verbose():
             info("Generating a post...")
 
-        completion: str = generate_text(
-            f"Generate a Twitter post about: {self.topic} in {get_twitter_language()}. "
-            f"The Limit is 2 sentences and {TWITTER_MAX_LENGTH} characters. "
-            "Choose a specific sub-topic of the provided topic. Only return the post."
-        )
+        recent_posts = [
+            post["content"] for post in self.get_posts()[-RECENT_POSTS:] if post.get("content")
+        ]
+        system, task = self._build_instructions(recent_posts)
 
-        # Apply Regex to remove all *
-        completion = re.sub(r"\*", "", completion or "").replace('"', "").strip()
+        best, best_penalty = "", 2 * UNUSABLE_PENALTY
+        for _ in range(MAX_GENERATION_ATTEMPTS):
+            for candidate in self._request_candidates(system, task):
+                penalty = rate_post(candidate, recent_posts)
+                if penalty < best_penalty:
+                    best, best_penalty = candidate, penalty
+            if best_penalty < UNUSABLE_PENALTY:
+                break
 
-        if not completion:
+        if not best:
             raise RuntimeError("Failed to generate a post, the model returned no text.")
+        if best in recent_posts:
+            raise RuntimeError("The model only repeated a post that is already online.")
+        if best_penalty >= UNUSABLE_PENALTY:
+            warning("The new post is similar to an earlier one, the model had no other idea.")
 
         if get_verbose():
-            info(f"Length of post: {get_tweet_length(completion)}")
+            info(f"Length of post: {get_tweet_length(best)}")
 
-        return shorten_tweet(completion)
+        return best

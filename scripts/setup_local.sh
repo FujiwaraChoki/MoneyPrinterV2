@@ -78,7 +78,8 @@ if not cfg.get("firefox_profile"):
     else:
         print("[setup] No Firefox profile found. See docs/Configuration.md.")
 
-if not cfg.get("ollama_model"):
+uses_ollama = (cfg.get("llm_provider") or "ollama") == "ollama"
+if uses_ollama and not cfg.get("ollama_model"):
     preferred = [
         "glm-4.7-flash:latest",
         "qwen3:14b",
@@ -117,4 +118,5 @@ fi
 
 echo ""
 echo "[setup] Done."
-echo "[setup] Start app with: source venv/bin/activate && python src/main.py"
+echo "[setup] Start with: source venv/bin/activate && python src/cli.py dashboard"
+echo "[setup] The menu in the terminal: python src/main.py"

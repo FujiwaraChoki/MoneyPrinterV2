@@ -14,7 +14,7 @@ import zipfile
 
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import requests
 
@@ -24,10 +24,13 @@ from config import (
     get_email_credentials,
     get_google_maps_scraper_niche,
     get_google_maps_scraper_zip_url,
+    get_outreach_email_pause,
+    get_outreach_max_emails,
     get_outreach_message_body_file,
     get_outreach_message_subject,
     get_scraper_timeout,
 )
+from contacts import ContactsError, add_contacted, get_block_reason, remove_contacted
 from status import error, info, question, success, warning
 
 # Seconds to wait for a connection, then for each read.
@@ -38,6 +41,19 @@ SCRAPER_STOP_TIMEOUT = 10
 # Limits for downloading a single website.
 MAX_PAGE_SECONDS = 20
 MAX_PAGE_BYTES = 3_000_000
+
+OPT_OUT_LINE = (
+    'If you do not want to hear from me again, reply with "unsubscribe" and I will not '
+    "contact you anymore."
+)
+
+# A body with one of these words already tells the reader how to opt out
+OPT_OUT_PATTERN = re.compile(
+    r"unsubscri|opt[\s-]?out|abmeld|abbestell|austragen|d[ée]sinscri|d[ée]sabonn|disiscri"
+    r"|darse de baja|cancelar\s+(?:la\s+)?suscripci|descadastr|uitschrijven|afmelden|"
+    r"do(?:n't| not) (?:want|wish) to (?:receive|hear)",
+    re.IGNORECASE,
+)
 
 EMAIL_PATTERN = re.compile(
     r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._+-]{1,64}"
@@ -141,6 +157,26 @@ def html_to_text(body: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def add_opt_out_line(body: str) -> str:
+    """
+    Tells the reader how to opt out, unless the message already does.
+
+    Args:
+        body (str): The HTML body
+
+    Returns:
+        body (str): The HTML body with a way to opt out
+    """
+    if OPT_OUT_PATTERN.search(html_to_text(body)):
+        return body
+
+    line = f'<p style="font-size: 12px; color: #666666">{html.escape(OPT_OUT_LINE, quote=False)}</p>\n'
+    ending = re.search(r"</body\s*>|</html\s*>", body, re.IGNORECASE)
+    position = ending.start() if ending else len(body)
+
+    return body[:position] + line + body[position:]
+
+
 class Outreach:
     """
     Class that houses the methods to reach out to businesses.
@@ -158,6 +194,9 @@ class Outreach:
 
         # Set email credentials
         self.email_creds = get_email_credentials() or {}
+
+        # Seconds between two emails, see run()
+        self.email_pause = 0
 
     def _find_scraper_dir(self) -> str:
         """
@@ -414,19 +453,31 @@ class Outreach:
 
         return emails[0] if emails else ""
 
-    def collect_recipients(self, items: list[dict]) -> list[dict]:
+    def collect_recipients(self, items: list[dict], limit: int | None = None) -> list[dict]:
         """
-        Find an email address for every business and set it as item["email"].
+        Find an email address for every business and set it as item["email"]. Stops as soon
+        as there are enough recipients.
 
         Args:
             items (list[dict]): The scraped businesses.
+            limit (int | None): The maximum amount of recipients.
 
         Returns:
             recipients (list[dict]): "company" and "email" of each business to
-                contact. Every address appears only once.
+                contact. Every address appears only once, and nobody is on the list who
+                was contacted before or opted out.
         """
         recipients = {}
-        for item in items:
+        for number, item in enumerate(items):
+            item["email"] = ""
+            if limit is not None and len(recipients) >= limit:
+                if items[number - 1]["email"]:
+                    info(
+                        f" => Reached the limit of {limit} emails per run (outreach_max_emails). "
+                        f"Leaving out the other {len(items) - number} businesses."
+                    )
+                continue
+
             # Control characters would break the subject header and the terminal.
             company = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", item["title"]).split())
             item["email"] = self.find_email(item)
@@ -435,6 +486,8 @@ class Outreach:
                 warning(f" => No email found for {company}. Skipping...")
             elif item["email"] in recipients:
                 info(f" => {item['email']} is already on the list. Skipping {company}...")
+            elif reason := get_block_reason(item["email"]):
+                info(f" => {item['email']} {reason}. Skipping {company}...")
             else:
                 recipients[item["email"]] = {"company": company, "email": item["email"]}
 
@@ -493,6 +546,59 @@ class Outreach:
 
         return connection
 
+    def _is_alive(self, connection: smtplib.SMTP) -> bool:
+        """
+        Check whether the server still answers.
+
+        Args:
+            connection (smtplib.SMTP): The connection.
+
+        Returns:
+            alive (bool): False if a new connection is needed.
+        """
+        try:
+            return connection.noop()[0] == 250
+        except (smtplib.SMTPException, OSError):
+            return False
+
+    def _is_dead_address(self, err: smtplib.SMTPException, email: str) -> bool:
+        """
+        Check whether trying an address again makes no sense. Repeating it would only
+        harm the reputation of the sender.
+
+        Args:
+            err (smtplib.SMTPException): The answer of the server.
+            email (str): The address.
+
+        Returns:
+            dead (bool): True if the server permanently refused this recipient.
+        """
+        if not isinstance(err, smtplib.SMTPRecipientsRefused):
+            return False
+        return err.recipients.get(email, (0, b""))[0] >= 500
+
+    def _load_limits(self) -> tuple[int, float]:
+        """
+        Load the limits for sending.
+
+        Returns:
+            limits (tuple[int, float]): The maximum amount of emails of a run and the
+                seconds between two of them.
+        """
+        max_emails = get_outreach_max_emails()
+        pause = get_outreach_email_pause()
+
+        if type(max_emails) is not int or max_emails < 1:
+            raise OutreachError(
+                '"outreach_max_emails" in config.json must be a whole number greater than 0.'
+            )
+        if type(pause) not in (int, float) or not 0 <= pause <= 3600:
+            raise OutreachError(
+                '"outreach_email_pause" in config.json must be a number of seconds from 0 to 3600.'
+            )
+
+        return max_emails, pause
+
     def build_message(self, recipient: dict, subject: str, body: str) -> EmailMessage:
         """
         Create the email for a business.
@@ -505,7 +611,7 @@ class Outreach:
         Returns:
             message (EmailMessage): The message to send.
         """
-        html_body = body.replace("{{COMPANY_NAME}}", html.escape(recipient["company"]))
+        html_body = add_opt_out_line(body).replace("{{COMPANY_NAME}}", html.escape(recipient["company"]))
 
         message = EmailMessage()
         message["Subject"] = subject.replace("{{COMPANY_NAME}}", recipient["company"])
@@ -515,13 +621,20 @@ class Outreach:
         message["Message-ID"] = make_msgid(
             domain=self.email_creds["username"].split("@")[-1]
         )
+        # Mail apps show this as an unsubscribe button. The answer arrives as an email.
+        subject_line = quote(f"unsubscribe {recipient['email']}")
+        message["List-Unsubscribe"] = (
+            f"<mailto:{self.email_creds['username']}?subject={subject_line}>"
+        )
         message.set_content(html_to_text(html_body))
         message.add_alternative(html_body, subtype="html")
         return message
 
     def send_emails(self, recipients: list[dict], subject: str, body: str) -> int:
         """
-        Send the message to all recipients using one SMTP connection.
+        Send the message to all recipients using one SMTP connection, with a pause between
+        the emails. Everyone is remembered before the email is sent, so that nobody can
+        get it twice, whatever happens.
 
         Args:
             recipients (list[dict]): The confirmed recipients.
@@ -532,19 +645,37 @@ class Outreach:
             sent (int): The amount of emails the server accepted.
         """
         sent = 0
+        is_first = True
         connection = self.connect_smtp()
         try:
             for recipient in recipients:
+                # The user may have added an opt-out in the meantime
+                if reason := get_block_reason(recipient["email"]):
+                    info(f" => {recipient['email']} {reason}. Skipping...")
+                    continue
+
+                if not is_first:
+                    time.sleep(self.email_pause)
+                is_first = False
+
+                # Servers close a connection that is idle during a long pause
+                if connection is not None and not self._is_alive(connection):
+                    connection.close()
+                    connection = None
                 if connection is None:
                     connection = self.connect_smtp()
 
                 info(f" => Sending email to {recipient['email']}...")
+                message = self.build_message(recipient, subject, body)
+                add_contacted(recipient["email"], recipient["company"])
                 try:
-                    connection.send_message(self.build_message(recipient, subject, body))
+                    connection.send_message(message)
                 except (
                     smtplib.SMTPRecipientsRefused,
                     smtplib.SMTPResponseException,
                 ) as err:
+                    if not self._is_dead_address(err, recipient["email"]):
+                        remove_contacted(recipient["email"])
                     error(f" => {recipient['email']} was not accepted: {err}")
                     if connection.sock is None:  # closed by smtplib after a 421 reply
                         connection = None
@@ -632,6 +763,9 @@ class Outreach:
         """
         # Check everything the user can fix before spending minutes on scraping
         subject, body = self.load_message()
+        max_emails, self.email_pause = self._load_limits()
+        # Fails if the list of opt-outs is broken
+        get_block_reason("")
 
         if not os.path.exists(self._get_binary_path()):
             if not self.is_go_installed():
@@ -650,10 +784,10 @@ class Outreach:
             return
         success(f" => Scraped {len(items)} items.")
 
-        recipients = self.collect_recipients(items)
+        recipients = self.collect_recipients(items, max_emails)
         self.save_items_to_file(items, output_path)
         if not recipients:
-            warning(" => No email addresses found. Nothing to send.")
+            warning(" => No new email addresses found. Nothing to send.")
             return
 
         if not self.confirm_recipients(recipients, subject):
@@ -679,6 +813,7 @@ class Outreach:
             )
         except (
             OutreachError,
+            ContactsError,
             OSError,  # includes requests and smtplib errors
             csv.Error,
             subprocess.CalledProcessError,

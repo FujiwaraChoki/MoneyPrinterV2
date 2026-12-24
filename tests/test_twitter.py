@@ -13,7 +13,7 @@ import config
 import llm_provider
 import classes.Twitter as twitter_module
 from browser import BrowserError, create_firefox, quit_browser
-from classes.Twitter import Twitter, get_tweet_length, shorten_tweet
+from classes.Twitter import UNUSABLE_PENALTY, Twitter, get_tweet_length, rate_post, shorten_tweet
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 LINK = "https://www.amazon.com/dp/B000000000?tag=someone-20&linkCode=" + "x" * 200
@@ -29,6 +29,7 @@ class FakeServer(ThreadingHTTPServer):
         self.url = f"http://127.0.0.1:{self.server_port}"
         self.sent = []
         self.prompts = []
+        # A text for every request, or a list with one for each request
         self.reply = ""
 
 
@@ -53,8 +54,11 @@ class FakeHandler(BaseHTTPRequestHandler):
             self.respond(b"", "text/plain")
         else:
             request = json.loads(body)
-            self.server.prompts.append(request["messages"][0]["content"])
-            message = {"role": "assistant", "content": self.server.reply}
+            self.server.prompts.append("\n".join(m["content"] for m in request["messages"]))
+            reply = self.server.reply
+            if isinstance(reply, list):
+                reply = reply.pop(0)
+            message = {"role": "assistant", "content": reply}
             reply = {"model": request["model"], "message": message, "done": True}
             self.respond(json.dumps(reply).encode() + b"\n", "application/x-ndjson")
 
@@ -240,13 +244,66 @@ def test_add_post_repairs_missing_post_list(server):
     assert Twitter("unknown", "nick", "", "tea").get_posts() == []
 
 
-def test_generate_post_uses_the_whole_limit(server):
-    bot = Twitter("acc", "nick", "", "tea")
-    server.reply = '**"' + "a" * 137 + " " + "b" * 137 + '"**'
-    assert bot.generate_post() == "a" * 137 + " " + "b" * 137
+GOOD = "Darjeeling tastes of muscat grapes when it is picked in March, before the monsoon."
+OTHER = "Cold brew needs eight hours in the fridge, and twice the leaves you would use for a pot."
+
+
+def posts(*texts):
+    return json.dumps({"posts": list(texts)})
+
+
+def test_the_best_of_several_posts_is_taken(server):
+    server.reply = [posts(
+        "Tea is a real game-changer. Unlock the power of tea and dive into a new world today!",
+        f"2. \u201c**{GOOD}**\u201d",
+        f"{OTHER} #tea #coldbrew #drinks #summer",
+    )]
+
+    assert Twitter("acc", "nick", "", "tea").generate_post() == GOOD
+    assert len(server.prompts) == 1
     assert "tea in English" in server.prompts[0]
 
-    server.reply = "word " * 100
+
+def test_the_persona_and_earlier_posts_are_part_of_the_prompt(server, account):
+    bot = Twitter("acc", "nick", "", "tea", persona="A grumpy tea merchant from Bern")
+    bot.add_post({"content": f"{OTHER}\n#tea", "date": "x"})
+    server.reply = [posts(GOOD)]
+
+    bot.generate_post()
+
+    assert "A grumpy tea merchant from Bern" in server.prompts[0]
+    assert OTHER in server.prompts[0]
+
+
+def test_similar_posts_are_not_repeated(server, account):
+    bot = Twitter("acc", "nick", "", "tea")
+    bot.add_post({"content": GOOD, "date": "x"})
+    similar = GOOD.replace("tastes of", "tastes like").upper()
+    server.reply = [posts(similar), posts(similar, OTHER)]
+
+    assert bot.generate_post() == OTHER
+
+    server.reply = [posts(GOOD)] * 3
+    with pytest.raises(RuntimeError, match="only repeated a post"):
+        bot.generate_post()
+
+
+def test_a_model_that_cannot_write_json_is_asked_for_a_single_post(server):
+    server.reply = f'"{GOOD}"'
+    assert Twitter("acc", "nick", "", "tea").generate_post() == GOOD
+
+
+def test_an_empty_reply_is_repeated(server):
+    server.reply = [posts("", " "), posts(), posts(GOOD)]
+    assert Twitter("acc", "nick", "", "tea").generate_post() == GOOD
+
+
+def test_generate_post_uses_the_whole_limit(server):
+    bot = Twitter("acc", "nick", "", "tea")
+    server.reply = posts('**"' + "a" * 137 + " " + "b" * 137 + '"**')
+    assert bot.generate_post() == "a" * 137 + " " + "b" * 137
+
+    server.reply = posts("word " * 100)
     generated = bot.generate_post()
     assert generated.endswith("word...") and 270 < len(generated) <= 280
 
@@ -254,8 +311,43 @@ def test_generate_post_uses_the_whole_limit(server):
 @pytest.mark.parametrize("reply", ["", '**""**'])
 def test_empty_generated_post_raises(server, reply):
     server.reply = reply
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="returned no text"):
         Twitter("acc", "nick", "/never/opened", "tea").post()
+
+
+def test_an_unreachable_model_is_reported(server, tmp_path):
+    (tmp_path / "config.json").write_text('{"ollama_base_url": "http://127.0.0.1:9", "verbose": false}')
+    with pytest.raises(llm_provider.LLMError, match="127.0.0.1:9"):
+        Twitter("acc", "nick", "", "tea").generate_post()
+
+
+@pytest.mark.parametrize("better, worse", [
+    (GOOD, f"{GOOD} #a #b #c"),
+    (GOOD, f"Did you know? {GOOD}"),
+    (GOOD, "Tea."),
+    (GOOD, GOOD + " \U0001f375\U0001f525\U0001f680\U0001f4af"),
+    (f"{GOOD} #tea", f"{GOOD} #tea #drinks"),
+])
+def test_the_rules_for_posts(better, worse):
+    assert rate_post(better, []) < rate_post(worse, [])
+
+
+@pytest.mark.parametrize("text, is_similar", [
+    (GOOD, True),
+    (GOOD + " https://example.com", True),
+    ("Before the monsoon, when it is picked in March, Darjeeling tastes of muscat grapes!", True),
+    (OTHER, False),
+    ("", True),
+])
+def test_what_counts_as_similar(text, is_similar):
+    assert (rate_post(text, [GOOD]) >= UNUSABLE_PENALTY) is is_similar
+
+
+def test_similar_posts_are_found_without_spaces():
+    post = "\u671d\u306e\u7dd1\u8336\u306f\u4e00\u65e5\u306e\u59cb\u307e\u308a\u306b\u3074\u3063\u305f\u308a\u3067\u3059\u3002"
+    other = "\u5915\u65b9\u306b\u98f2\u3080\u307b\u3046\u3058\u8336\u304c\u597d\u304d\u306a\u4eba\u3082\u591a\u3044\u3002"
+    assert rate_post(post.replace("\u3002", "\u3088\u306d"), [post]) >= UNUSABLE_PENALTY
+    assert rate_post(other, [post]) < UNUSABLE_PENALTY
 
 
 def test_empty_text_raises():

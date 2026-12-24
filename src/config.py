@@ -1,10 +1,13 @@
 import copy
 import os
 import json
-import srt
-import srt_equalizer
+import tempfile
+import threading
+import time
 
 from termcolor import colored
+
+from locks import ProcessLock
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -14,13 +17,30 @@ DEFAULTS = {
     "verbose": True,
     "firefox_profile": "",
     "headless": False,
+    "llm_provider": "ollama",
     "ollama_base_url": "http://127.0.0.1:11434",
     "ollama_model": "",
+    "chatgpt_model": "",
+    "openai_api_key": "",
+    "openai_model": "gpt-6-luna",
+    "openrouter_api_key": "",
+    "openrouter_model": "openai/gpt-6-luna",
+    "groq_api_key": "",
+    "groq_model": "openai/gpt-oss-120b",
+    "custom_llm_base_url": "",
+    "custom_llm_api_key": "",
+    "custom_llm_model": "",
     "twitter_language": "English",
+    "image_provider": "gemini",
     "nanobanana2_api_base_url": "https://generativelanguage.googleapis.com/v1beta",
     "nanobanana2_api_key": "",
-    "nanobanana2_model": "gemini-3.1-flash-image-preview",
+    "nanobanana2_model": "gemini-3.1-flash-image",
     "nanobanana2_aspect_ratio": "9:16",
+    "openai_image_base_url": "https://api.openai.com/v1",
+    "openai_image_api_key": "",
+    "openai_image_model": "gpt-image-2.6-flare",
+    "openai_image_size": "1008x1792",
+    "pexels_api_key": "",
     "threads": 2,
     "zip_url": "",
     "is_for_kids": False,
@@ -35,23 +55,63 @@ DEFAULTS = {
     "scraper_timeout": 300,
     "outreach_message_subject": "I have a question...",
     "outreach_message_body_file": "outreach_message.html",
+    "outreach_max_emails": 50,
+    "outreach_email_pause": 10,
     "stt_provider": "local_whisper",
     "whisper_model": "base",
     "whisper_device": "auto",
     "whisper_compute_type": "int8",
     "assembly_ai_api_key": "",
+    "tts_provider": "kitten",
     "tts_voice": "Jasper",
+    "edge_tts_voice": "",
+    "openai_tts_base_url": "https://api.openai.com/v1",
+    "openai_tts_api_key": "",
+    "openai_tts_model": "",
+    "openai_tts_voice": "alloy",
+    "caption_style": "bold",
     "font": "bold_font.ttf",
     "script_sentence_length": 4,
+    "youtube_visibility": "unlisted",
+    "dashboard_password": "",
 }
+
+OPENAI_BASE_URL = "https://api.openai.com/v1"
+
+# Values that must not be shown or logged, as paths into config.json.
+SECRET_KEYS = [
+    "openai_api_key",
+    "openrouter_api_key",
+    "groq_api_key",
+    "custom_llm_api_key",
+    "nanobanana2_api_key",
+    "openai_image_api_key",
+    "pexels_api_key",
+    "openai_tts_api_key",
+    "assembly_ai_api_key",
+    "email.password",
+    "post_bridge.api_key",
+    "dashboard_password",
+]
+
+LLM_PROVIDERS = ("ollama", "chatgpt", "openai", "openrouter", "groq", "custom")
+IMAGE_PROVIDERS = ("gemini", "openai", "pexels")
+TTS_PROVIDERS = ("kitten", "edge", "openai", "auto")
+YOUTUBE_VISIBILITIES = ("unlisted", "private", "public")
+
+# Google shut the preview down, but it is still in many config files
+RENAMED_GEMINI_MODELS = {"gemini-3.1-flash-image-preview": "gemini-3.1-flash-image"}
 
 
 class ConfigError(RuntimeError):
     """Raised when config.json is missing or cannot be used."""
 
 
-_cached_config: dict | None = None
-_cached_signature: tuple | None = None
+# The signature of config.json and its parsed content. Always replaced as a whole,
+# several threads may load the config at the same time.
+_cache: tuple[tuple, dict] | None = None
+
+_save_lock = threading.Lock()
 
 
 def load_config() -> dict:
@@ -64,7 +124,7 @@ def load_config() -> dict:
     Raises:
         ConfigError: If config.json is missing, unreadable or not valid
     """
-    global _cached_config, _cached_signature
+    global _cache
 
     path = os.path.join(ROOT_DIR, "config.json")
 
@@ -72,7 +132,8 @@ def load_config() -> dict:
         stat = os.stat(path)
         signature = (path, stat.st_mtime_ns, stat.st_size, stat.st_ino)
 
-        if _cached_config is None or signature != _cached_signature:
+        cached = _cache
+        if cached is None or signature != cached[0]:
             # utf-8-sig also accepts the BOM that Windows editors like to add
             with open(path, "r", encoding="utf-8-sig") as file:
                 parsed = json.load(file)
@@ -83,8 +144,8 @@ def load_config() -> dict:
                     "See config.example.json for the expected format."
                 )
 
-            _cached_config = parsed
-            _cached_signature = signature
+            cached = (signature, parsed)
+            _cache = cached
     except FileNotFoundError as err:
         raise ConfigError(
             f"No config.json found at {path}. "
@@ -111,7 +172,108 @@ def load_config() -> dict:
             "It must be a readable copy of config.example.json."
         ) from err
 
-    return copy.deepcopy(_cached_config)
+    return copy.deepcopy(cached[1])
+
+
+def _merge(target: dict, updates: dict) -> None:
+    """
+    Merges updates into a config. Objects are merged key by key, everything else is
+    replaced.
+
+    Args:
+        target (dict): The config, changed in place
+        updates (dict): Nested keys, or paths like "email.password"
+
+    Returns:
+        None
+    """
+    for path, value in updates.items():
+        *parents, key = path.split(".")
+        section = target
+        for parent in parents:
+            if not isinstance(section.get(parent), dict):
+                section[parent] = {}
+            section = section[parent]
+
+        if isinstance(value, dict):
+            if not isinstance(section.get(key), dict):
+                section[key] = {}
+            _merge(section[key], value)
+        else:
+            section[key] = value
+
+
+def _replace_file(path: str, content: str) -> None:
+    """
+    Replaces a file atomically. It keeps its permissions, config.json contains secrets.
+
+    Args:
+        path (str): The path to an existing file
+        content (str): The new content
+
+    Returns:
+        None
+    """
+    # mkstemp creates files that only the current user can read
+    descriptor, temp_path = tempfile.mkstemp(
+        prefix=f"{os.path.basename(path)}.", suffix=".tmp", dir=os.path.dirname(path)
+    )
+    try:
+        with open(descriptor, "w", encoding="utf-8") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(temp_path, os.stat(path).st_mode & 0o777)
+
+        for attempt in range(20):
+            try:
+                os.replace(temp_path, path)
+                return
+            except PermissionError:
+                # Windows refuses this while another process is reading the file
+                if os.name != "nt" or attempt == 19:
+                    raise
+                time.sleep(0.05)
+    except BaseException:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        raise
+
+
+def save_config(updates: dict) -> None:
+    """
+    Changes values in config.json. Everything else in the file is kept, also when
+    several threads or processes save at the same time.
+
+    Args:
+        updates (dict): The new values, nested ({"email": {"username": "me"}}) or as
+            paths ({"email.username": "me"}). None resets a value to its default.
+
+    Returns:
+        None
+
+    Raises:
+        ConfigError: If config.json is missing or invalid (it is not changed then), or
+            cannot be written
+    """
+    process_lock = ProcessLock(os.path.join(ROOT_DIR, ".mp", "config.json.lock"))
+
+    try:
+        with _save_lock:
+            process_lock.acquire()
+            try:
+                config = load_config()
+                _merge(config, updates)
+                content = json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False)
+                # config.json may be a link, which has to stay one
+                path = os.path.realpath(os.path.join(ROOT_DIR, "config.json"))
+                _replace_file(path, f"{content}\n")
+            finally:
+                process_lock.release()
+    except OSError as err:
+        raise ConfigError(
+            f"Could not save the settings to config.json in {ROOT_DIR}: {err.strerror}"
+        ) from err
 
 
 def _get(key: str):
@@ -126,6 +288,75 @@ def _get(key: str):
     """
     value = load_config().get(key)
     return value if value is not None else copy.deepcopy(DEFAULTS[key])
+
+
+def _get_text(key: str) -> str:
+    """
+    Gets a text without surrounding spaces.
+
+    Args:
+        key (str): The config key, must exist in DEFAULTS
+
+    Returns:
+        text (str): The configured text. If it is empty, the default.
+    """
+    return str(_get(key)).strip() or DEFAULTS[key]
+
+
+def _get_choice(key: str, choices: tuple[str, ...]) -> str:
+    """
+    Gets a value that must be one of several options.
+
+    Args:
+        key (str): The config key, must exist in DEFAULTS
+        choices (tuple[str, ...]): The options, in lower case
+
+    Returns:
+        choice (str): The selected option
+
+    Raises:
+        ConfigError: If another value is configured
+    """
+    choice = _get_text(key).lower()
+    if choice not in choices:
+        raise ConfigError(
+            f"Unknown {key} '{choice}' in config.json. Use one of: {', '.join(choices)}. "
+            "See config.example.json."
+        )
+    return choice
+
+
+def _get_api_key(key: str, *variables: str) -> str:
+    """
+    Gets an API key from the config file, otherwise from the environment.
+
+    Args:
+        key (str): The config key, must exist in DEFAULTS
+        variables (str): The environment variables to try
+
+    Returns:
+        api_key (str): The API key, empty if there is none
+    """
+    candidates = [str(_get(key)), *(os.environ.get(name, "") for name in variables)]
+    return next((value.strip() for value in candidates if value.strip()), "")
+
+
+def _get_openai_service_key(key: str, base_url: str) -> str:
+    """
+    Gets the API key for an OpenAI-compatible service. The general OpenAI key is only
+    used for OpenAI itself and never sent to another server.
+
+    Args:
+        key (str): The config key of the service, must exist in DEFAULTS
+        base_url (str): The base URL of the service
+
+    Returns:
+        api_key (str): The API key, empty if there is none
+    """
+    configured = _get_api_key(key)
+    if not configured and base_url == OPENAI_BASE_URL:
+        return get_openai_api_key()
+    return configured
 
 
 def assert_folder_structure() -> None:
@@ -195,6 +426,18 @@ def get_headless() -> bool:
     """
     return _get("headless")
 
+def get_llm_provider() -> str:
+    """
+    Gets the service that generates texts.
+
+    Returns:
+        provider (str): One of LLM_PROVIDERS
+
+    Raises:
+        ConfigError: If the value is unknown
+    """
+    return _get_choice("llm_provider", LLM_PROVIDERS)
+
 def get_ollama_base_url() -> str:
     """
     Gets the Ollama base URL.
@@ -213,6 +456,115 @@ def get_ollama_model() -> str:
     """
     return _get("ollama_model")
 
+def get_chatgpt_model() -> str:
+    """
+    Gets the model that generates texts with the ChatGPT plan of the user.
+
+    Returns:
+        model (str): Model name, empty to use the one that ChatGPT lists first
+    """
+    return _get_text("chatgpt_model")
+
+def get_openai_api_key() -> str:
+    """
+    Gets the OpenAI API key.
+
+    Returns:
+        key (str): The API key
+    """
+    return _get_api_key("openai_api_key", "OPENAI_API_KEY")
+
+def get_openai_model() -> str:
+    """
+    Gets the OpenAI model that generates texts.
+
+    Returns:
+        model (str): Model name
+    """
+    return _get_text("openai_model")
+
+def get_openrouter_api_key() -> str:
+    """
+    Gets the OpenRouter API key.
+
+    Returns:
+        key (str): The API key
+    """
+    return _get_api_key("openrouter_api_key", "OPENROUTER_API_KEY")
+
+def get_openrouter_model() -> str:
+    """
+    Gets the OpenRouter model that generates texts.
+
+    Returns:
+        model (str): Model name, e.g. openai/gpt-6-luna
+    """
+    return _get_text("openrouter_model")
+
+def get_groq_api_key() -> str:
+    """
+    Gets the Groq API key.
+
+    Returns:
+        key (str): The API key
+    """
+    return _get_api_key("groq_api_key", "GROQ_API_KEY")
+
+def get_groq_model() -> str:
+    """
+    Gets the Groq model that generates texts.
+
+    Returns:
+        model (str): Model name
+    """
+    return _get_text("groq_model")
+
+def get_custom_llm_base_url() -> str:
+    """
+    Gets the base URL of the custom OpenAI-compatible server.
+
+    Returns:
+        url (str): The URL that ends before /chat/completions, empty if not set
+    """
+    return _get_text("custom_llm_base_url").rstrip("/")
+
+def get_custom_llm_api_key() -> str:
+    """
+    Gets the API key for the custom OpenAI-compatible server.
+
+    Returns:
+        key (str): The API key, empty if the server does not need one
+    """
+    return _get_api_key("custom_llm_api_key")
+
+def get_custom_llm_model() -> str:
+    """
+    Gets the model on the custom OpenAI-compatible server.
+
+    Returns:
+        model (str): Model name, empty if not set
+    """
+    return _get_text("custom_llm_model")
+
+def get_llm_model() -> str:
+    """
+    Gets the model of the configured LLM provider.
+
+    Returns:
+        model (str): Model name, empty if not set
+
+    Raises:
+        ConfigError: If the provider is unknown
+    """
+    return {
+        "ollama": get_ollama_model,
+        "chatgpt": get_chatgpt_model,
+        "openai": get_openai_model,
+        "openrouter": get_openrouter_model,
+        "groq": get_groq_model,
+        "custom": get_custom_llm_model,
+    }[get_llm_provider()]()
+
 def get_twitter_language() -> str:
     """
     Gets the Twitter language from the config file.
@@ -221,6 +573,18 @@ def get_twitter_language() -> str:
         language (str): The Twitter language
     """
     return _get("twitter_language")
+
+def get_image_provider() -> str:
+    """
+    Gets the service that provides the images.
+
+    Returns:
+        provider (str): One of IMAGE_PROVIDERS
+
+    Raises:
+        ConfigError: If the value is unknown
+    """
+    return _get_choice("image_provider", IMAGE_PROVIDERS)
 
 def get_nanobanana2_api_base_url() -> str:
     """
@@ -238,7 +602,7 @@ def get_nanobanana2_api_key() -> str:
     Returns:
         key (str): API key
     """
-    return _get("nanobanana2_api_key") or os.environ.get("GEMINI_API_KEY", "")
+    return _get_api_key("nanobanana2_api_key", "GEMINI_API_KEY")
 
 def get_nanobanana2_model() -> str:
     """
@@ -247,7 +611,8 @@ def get_nanobanana2_model() -> str:
     Returns:
         model (str): Model name
     """
-    return _get("nanobanana2_model")
+    model = _get_text("nanobanana2_model")
+    return RENAMED_GEMINI_MODELS.get(model, model)
 
 def get_nanobanana2_aspect_ratio() -> str:
     """
@@ -258,9 +623,54 @@ def get_nanobanana2_aspect_ratio() -> str:
     """
     return _get("nanobanana2_aspect_ratio")
 
+def get_openai_image_base_url() -> str:
+    """
+    Gets the base URL of the OpenAI-compatible image API.
+
+    Returns:
+        url (str): The URL that ends before /images/generations
+    """
+    return _get_text("openai_image_base_url").rstrip("/")
+
+def get_openai_image_api_key() -> str:
+    """
+    Gets the API key for the OpenAI-compatible image API.
+
+    Returns:
+        key (str): The API key, for OpenAI itself also the general one
+    """
+    return _get_openai_service_key("openai_image_api_key", get_openai_image_base_url())
+
+def get_openai_image_model() -> str:
+    """
+    Gets the model of the OpenAI-compatible image API.
+
+    Returns:
+        model (str): Model name
+    """
+    return _get_text("openai_image_model")
+
+def get_openai_image_size() -> str:
+    """
+    Gets the size that the OpenAI-compatible image API is asked for.
+
+    Returns:
+        size (str): Width and height, e.g. 1008x1792
+    """
+    return _get_text("openai_image_size")
+
+def get_pexels_api_key() -> str:
+    """
+    Gets the Pexels API key.
+
+    Returns:
+        key (str): The API key
+    """
+    return _get_api_key("pexels_api_key", "PEXELS_API_KEY")
+
 def get_threads() -> int:
     """
-    Gets the amount of threads to use for example when writing to a file with MoviePy.
+    Gets the amount of threads that encode a video.
 
     Returns:
         threads (int): Amount of threads
@@ -330,14 +740,89 @@ def get_outreach_message_body_file() -> str:
     """
     return _get("outreach_message_body_file")
 
+def get_outreach_max_emails() -> int:
+    """
+    Gets how many emails one outreach run may send.
+
+    Returns:
+        count (int): The number of emails
+    """
+    return _get("outreach_max_emails")
+
+def get_outreach_email_pause() -> float:
+    """
+    Gets the pause between two outreach emails.
+
+    Returns:
+        seconds (float): The pause in seconds
+    """
+    return _get("outreach_email_pause")
+
+def get_tts_provider() -> str:
+    """
+    Gets the engine that speaks the scripts.
+
+    Returns:
+        provider (str): One of TTS_PROVIDERS
+
+    Raises:
+        ConfigError: If the value is unknown
+    """
+    return _get_choice("tts_provider", TTS_PROVIDERS)
+
 def get_tts_voice() -> str:
     """
-    Gets the TTS voice from the config file.
+    Gets the KittenTTS voice from the config file.
 
     Returns:
         voice (str): The TTS voice
     """
     return _get("tts_voice")
+
+def get_edge_tts_voice() -> str:
+    """
+    Gets the Edge voice.
+
+    Returns:
+        voice (str): Voice name, empty to choose one that fits the language
+    """
+    return _get_text("edge_tts_voice")
+
+def get_openai_tts_base_url() -> str:
+    """
+    Gets the base URL of the OpenAI-compatible speech API.
+
+    Returns:
+        url (str): The URL that ends before /audio/speech
+    """
+    return _get_text("openai_tts_base_url").rstrip("/")
+
+def get_openai_tts_api_key() -> str:
+    """
+    Gets the API key for the OpenAI-compatible speech API.
+
+    Returns:
+        key (str): The API key, for OpenAI itself also the general one
+    """
+    return _get_openai_service_key("openai_tts_api_key", get_openai_tts_base_url())
+
+def get_openai_tts_model() -> str:
+    """
+    Gets the model of the OpenAI-compatible speech API.
+
+    Returns:
+        model (str): Model name, empty if not set
+    """
+    return _get_text("openai_tts_model")
+
+def get_openai_tts_voice() -> str:
+    """
+    Gets the voice of the OpenAI-compatible speech API.
+
+    Returns:
+        voice (str): Voice name
+    """
+    return _get_text("openai_tts_voice")
 
 def get_assemblyai_api_key() -> str:
     """
@@ -384,29 +869,6 @@ def get_whisper_compute_type() -> str:
     """
     return _get("whisper_compute_type")
 
-def equalize_subtitles(srt_path: str, max_chars: int = 10) -> None:
-    """
-    Equalizes the subtitles in a SRT file.
-
-    Args:
-        srt_path (str): The path to the SRT file
-        max_chars (int): The maximum amount of characters in a subtitle
-
-    Returns:
-        None
-    """
-    # srt_equalizer's own file helpers reject every path outside the current
-    # directory (cron starts elsewhere) and use the platform's default encoding.
-    with open(srt_path, "r", encoding="utf-8") as file:
-        subtitles = list(srt.parse(file.read()))
-
-    equalized = []
-    for subtitle in subtitles:
-        equalized.extend(srt_equalizer.split_subtitle(subtitle, max_chars))
-
-    with open(srt_path, "w", encoding="utf-8") as file:
-        file.write(srt.compose(equalized))
-
 def get_font() -> str:
     """
     Gets the font from the config file.
@@ -415,6 +877,15 @@ def get_font() -> str:
         font (str): The font
     """
     return _get("font")
+
+def get_caption_style() -> str:
+    """
+    Gets the look of the captions in a Short.
+
+    Returns:
+        style (str): The name of a preset in video.CAPTION_PRESETS, or "none"
+    """
+    return _get_text("caption_style").lower()
 
 def get_fonts_dir() -> str:
     """
@@ -434,6 +905,27 @@ def get_script_sentence_length() -> int:
         length (int): Length of script's sentence
     """
     return _get("script_sentence_length")
+
+def get_youtube_visibility() -> str:
+    """
+    Gets who can see an uploaded video.
+
+    Returns:
+        visibility (str): One of YOUTUBE_VISIBILITIES
+
+    Raises:
+        ConfigError: If the value is unknown
+    """
+    return _get_choice("youtube_visibility", YOUTUBE_VISIBILITIES)
+
+def get_dashboard_password() -> str:
+    """
+    Gets the password of the dashboard.
+
+    Returns:
+        password (str): The password, empty if none is set
+    """
+    return str(_get("dashboard_password"))
 
 def get_post_bridge_config() -> dict:
     """

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import configparser
 import glob
+import json
 import os
 import sys
 
@@ -11,19 +12,22 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REQUIRED_PYTHON = (3, 12)
 REQUIRED_MODULES = [
     "assemblyai",
+    "edge_tts",
+    "fastapi",
     "faster_whisper",
+    "imageio_ffmpeg",
+    "jsonschema",
+    "jwt",
     "kittentts",
-    "moviepy",
+    "numpy",
     "ollama",
     "PIL",
     "prettytable",
     "requests",
-    "schedule",
     "selenium",
     "soundfile",
-    "srt",
-    "srt_equalizer",
     "termcolor",
+    "uvicorn",
 ]
 REINSTALL_HINT = "Activate venv/ and run: pip install -r requirements.txt"
 
@@ -125,6 +129,30 @@ def check_python():
     return False
 
 
+def find_outdated_packages():
+    """
+    Compares the installed packages with requirements.txt.
+
+    Returns:
+        problems (list): For example "selenium 3.1 (needs >=4.25,<5)"
+    """
+    # Installed together with the requirements, but not part of Python itself
+    from packaging.requirements import Requirement
+
+    problems = []
+    with open(os.path.join(ROOT_DIR, "requirements.txt"), encoding="utf-8") as file:
+        lines = [line.strip() for line in file]
+
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        requirement = Requirement(line)
+        version = metadata.version(requirement.name)
+        if not requirement.specifier.contains(version, prereleases=True):
+            problems.append(f"{requirement.name} {version} (needs {requirement.specifier})")
+    return problems
+
+
 def check_packages():
     """
     Checks that the requirements are installed, without importing them.
@@ -137,9 +165,9 @@ def check_packages():
         fail(f"Missing Python packages: {', '.join(missing)}. {REINSTALL_HINT}")
         return False
 
-    moviepy_version = metadata.version("moviepy")
-    if int(moviepy_version.split(".")[0]) < 2:
-        fail(f"MoviePy {moviepy_version} is too old, version 2 is needed. {REINSTALL_HINT}")
+    outdated = find_outdated_packages()
+    if outdated:
+        fail(f"Python packages in the wrong version: {', '.join(outdated)}. {REINSTALL_HINT}")
         return False
 
     ok("Python packages are installed")
@@ -164,7 +192,7 @@ def check_firefox_profile(config):
     if profile:
         warn(f"firefox_profile does not exist: {profile}")
     else:
-        warn("firefox_profile is empty. Twitter/YouTube automation needs a Firefox profile.")
+        warn("firefox_profile is empty. Only publishing on YouTube and X needs a Firefox profile.")
 
     detected = find_firefox_profile()
     if detected:
@@ -188,8 +216,11 @@ def check_ollama(config):
         response = requests.get(f"{base}/api/tags", timeout=5)
         response.raise_for_status()
         models = [model["name"] for model in response.json().get("models") or []]
+    except (requests.ConnectionError, requests.Timeout):
+        fail(f"Ollama is not running at {base}. Start it, or set ollama_base_url in config.json.")
+        return False
     except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as exc:
-        fail(f"Ollama is not reachable at {base}: {exc}")
+        fail(f"There is no Ollama at {base}: {exc}")
         return False
 
     if not models:
@@ -199,7 +230,13 @@ def check_ollama(config):
 
     model = config.get_ollama_model()
     if not model:
-        ok("ollama_model is empty, MPV2 asks for a model when it starts")
+        if len(models) > 1:
+            fail(
+                "ollama_model is not configured, and only the menu asks for a model. Set it in "
+                f"config.json to one of: {', '.join(models[:10])}."
+            )
+            return False
+        ok(f"ollama_model is empty, the only model is used: {models[0]}")
     elif model not in models and f"{model}:latest" not in models:
         fail(f"ollama_model '{model}' is not installed. Run 'ollama pull {model}'.")
         return False
@@ -207,30 +244,154 @@ def check_ollama(config):
     return True
 
 
-def check_image_api(config):
+def check_llm(config):
     """
-    Checks the Nano Banana 2 (Gemini image API) settings.
+    Checks the configured LLM provider.
 
     Args:
         config (module): The config module
 
     Returns:
-        ready (bool): True if an API key is set
+        ready (bool): True if text can be generated
     """
-    import requests
+    provider = config.get_llm_provider()
+    if provider == "ollama":
+        return check_ollama(config)
 
-    base = config.get_nanobanana2_api_base_url().rstrip("/")
-    try:
-        requests.get(base, timeout=8)
-        ok(f"Nano Banana 2 base URL reachable: {base}")
-    except requests.RequestException as exc:
-        warn(f"Nano Banana 2 base URL could not be reached: {exc}")
+    import api_client
+    import llm_provider
 
-    if not config.get_nanobanana2_api_key():
-        fail("nanobanana2_api_key is empty (and GEMINI_API_KEY is not set)")
+    problem = llm_provider.check_llm_provider()
+    if problem:
+        fail(problem)
         return False
 
-    ok("nanobanana2_api_key is set")
+    try:
+        models = llm_provider.list_models()
+        if provider == "openrouter":
+            # Its list of models is public, so that says nothing about the key
+            url = f"{llm_provider.OPENROUTER_BASE_URL}/key"
+            key = config.get_openrouter_api_key()
+            api_client.send_request("GET", url, "OpenRouter", key, timeout=15, max_attempts=2)
+    except (llm_provider.LLMError, api_client.ApiError) as exc:
+        fail(f"llm_provider={provider} cannot be used. {exc}")
+        return False
+
+    model = config.get_llm_model() or models[0]
+    ok(f"llm_provider={provider}, model {model}")
+    if model not in models:
+        warn(f"'{model}' is not in the list of models. Available: {', '.join(models[:10])}")
+    return True
+
+
+def check_images(config):
+    """
+    Checks the configured image provider, including its API key and model.
+
+    Args:
+        config (module): The config module
+
+    Returns:
+        ready (bool): True if images can be generated
+    """
+    import api_client
+    import image_provider
+
+    provider = config.get_image_provider()
+    problem = image_provider.check_image_provider()
+    if problem:
+        fail(problem)
+        return False
+
+    headers, params = {}, {}
+    if provider == "gemini":
+        base = config.get_nanobanana2_api_base_url().rstrip("/")
+        url = f"{base}/models/{config.get_nanobanana2_model()}"
+        api_key = config.get_nanobanana2_api_key()
+        headers["x-goog-api-key"] = api_key
+    elif provider == "openai":
+        base = config.get_openai_image_base_url()
+        url = f"{base}/models/{config.get_openai_image_model()}"
+        api_key = config.get_openai_image_api_key()
+    else:
+        url = f"{image_provider.PEXELS_BASE_URL}/search"
+        api_key = config.get_pexels_api_key()
+        headers["Authorization"] = api_key
+        params = {"query": "nature", "per_page": 1}
+
+    try:
+        api_client.send_request(
+            "GET",
+            url,
+            image_provider.PROVIDER_LABELS[provider],
+            api_key,
+            headers=headers,
+            params=params,
+            timeout=15,
+            max_attempts=1,
+        )
+    except api_client.ApiError as exc:
+        # Small servers do not always have a list of models
+        has_no_model_list = provider == "openai" and base != config.OPENAI_BASE_URL
+        if exc.is_permanent and exc.status != 429 and not (has_no_model_list and exc.status == 404):
+            fail(f"image_provider={provider} cannot be used. {exc}")
+            return False
+        warn(f"image_provider={provider} could not be checked. {exc}")
+        return True
+
+    ok(f"image_provider={provider}")
+    return True
+
+
+def get_account_languages(config):
+    """
+    Gets the languages of the YouTube accounts.
+
+    Args:
+        config (module): The config module
+
+    Returns:
+        languages (list): The languages, only English if there are no accounts yet
+    """
+    try:
+        path = os.path.join(config.ROOT_DIR, ".mp", "youtube.json")
+        with open(path, "r", encoding="utf-8") as file:
+            accounts = json.load(file)["accounts"]
+        languages = {str(account.get("language") or "English") for account in accounts}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        languages = set()
+    return sorted(languages) or ["English"]
+
+
+def check_tts(config):
+    """
+    Checks the configured speech engine for the languages of the accounts.
+
+    Args:
+        config (module): The config module
+
+    Returns:
+        ready (bool): True if every account can get speech
+    """
+    from classes import Tts
+
+    problems = set()
+    for language in get_account_languages(config):
+        problem = Tts.check_tts_provider(language)
+        if problem:
+            problems.add(problem)
+        elif Tts.choose_tts_provider(language) == "kitten" and not Tts.is_english(language):
+            warn(
+                f"KittenTTS only speaks English, but there is an account in {language}. "
+                "Set tts_provider to 'auto' or 'edge'."
+            )
+
+    for problem in sorted(problems):
+        fail(problem)
+    if problems:
+        return False
+
+    ok(f"tts_provider={config.get_tts_provider()}")
     return True
 
 
@@ -275,7 +436,13 @@ def main():
         return 1
 
     check_firefox_profile(config)
-    results = [check(config) for check in (check_ollama, check_image_api, check_stt)]
+    results = []
+    for check in (check_llm, check_images, check_tts, check_stt):
+        try:
+            results.append(check(config))
+        except config.ConfigError as exc:
+            fail(str(exc))
+            results.append(False)
 
     print("")
     failures = results.count(False)

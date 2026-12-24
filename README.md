@@ -19,10 +19,20 @@ MPV2 (MoneyPrinter Version 2) is, as the name suggests, the second version of th
 
 ## Features
 
-- [x] Twitter Bot (with CRON Jobs => `scheduler`)
-- [x] YouTube Shorts Automator (with CRON Jobs => `scheduler`)
-- [x] Affiliate Marketing (Amazon + Twitter)
-- [x] Find local businesses & cold outreach
+- **YouTube Shorts**: writes a script about your topic or finds one, illustrates it, reads it out in many languages, adds animated captions and music, and uploads the video
+- **Dashboard** in the browser: create Shorts, watch and edit them before they go online, manage accounts, schedules and settings
+- **Twitter Bot**: writes and publishes posts for X
+- **Schedules**: Shorts and posts at fixed times every day
+- **Affiliate Marketing** (Amazon + Twitter)
+- **Outreach**: finds local businesses and sends them your message
+- **Sign in with ChatGPT**: scripts, titles and posts are written with the usage of your ChatGPT plan, without an API key
+- **Your choice of services**: ChatGPT, Ollama, OpenAI, OpenRouter, Groq or your own server for texts; Gemini, OpenAI-compatible servers or free Pexels photos for images; KittenTTS, Microsoft Edge or OpenAI-compatible voices
+- Cross-posting to TikTok and Instagram with [Post Bridge](docs/PostBridge.md)
+- A [command line](docs/CLI.md) for your own scripts, and a [Docker image](docs/Docker.md)
+
+![The home page of the dashboard](docs/repo/dashboard-home.png)
+
+![Reviewing a Short in the dashboard](docs/repo/dashboard-draft.png)
 
 ## Versions
 
@@ -34,13 +44,13 @@ If you would like to submit your own version/fork of MoneyPrinter, please open a
 
 ## Requirements
 
-- **Python 3.12.** Other versions are not supported: KittenTTS (the voiceover) depends on packages that cannot be installed on Python 3.13 or newer. Check yours with `python --version`.
-- [Ollama](https://ollama.com/) with at least one model, e.g. `ollama pull llama3.2:3b`. It writes all texts.
-- [Firefox](https://www.mozilla.org/firefox/) with a profile that is logged in to YouTube and/or X (Twitter). Selenium downloads the matching geckodriver by itself.
-- A [Gemini API key](https://aistudio.google.com/apikey) to generate the images of YouTube Shorts.
+- **Python 3.12.** Other versions are not supported: KittenTTS (the default voice) depends on packages that cannot be installed on Python 3.13 or newer. Check yours with `python --version`.
+- A language model: your [ChatGPT plan](docs/Configuration.md#chatgpt), [Ollama](https://ollama.com/) with at least one model (free, on your computer), or an API key for OpenAI, OpenRouter or Groq.
+- For the images of YouTube Shorts: a [Gemini API key](https://aistudio.google.com/apikey), an OpenAI key or a free [Pexels key](https://www.pexels.com/api/). A ChatGPT plan does not cover images in other apps.
+- To publish: [Firefox](https://www.mozilla.org/firefox/) with a profile that is logged in to YouTube and/or X (Twitter). Selenium downloads the matching geckodriver by itself.
 - [Go](https://go.dev/dl/), only if you want to reach out to local businesses per email.
 
-FFmpeg comes with the Python packages, and ImageMagick is no longer needed.
+FFmpeg comes with the Python packages, and ImageMagick is not needed. With [Docker](docs/Docker.md), you do not need Python and Firefox for MPV2, only a Firefox to log in once.
 
 ## Installation
 
@@ -79,21 +89,36 @@ python -m pip install -r requirements.txt
 python scripts/preflight_local.py
 ```
 
-Then fill out the values in `config.json`. All of them are explained in [docs/Configuration.md](docs/Configuration.md).
+## Quick start
+
+```bash
+# With the virtual environment activated
+python src/cli.py dashboard
+```
+
+1. Press **Continue with ChatGPT** to write with your ChatGPT plan, or choose another service for texts in **Settings**. Choose the service for images there too, and press **Check setup**.
+2. Open **Accounts** and add a YouTube account. It only needs a Firefox profile to publish, not to make drafts.
+3. Open **New Short**, enter a topic, and watch the video when it is ready. Nothing goes online before you publish it.
+
+You can also edit `config.json` by hand. All values are explained in [docs/Configuration.md](docs/Configuration.md).
+
+Language models invent facts sometimes, so check what a Short says before you publish it.
 
 ## Usage
 
-```bash
-# Run the application, with the virtual environment activated
-python src/main.py
-```
+| Command | Description |
+| --- | --- |
+| `python src/cli.py dashboard` | The [dashboard](docs/Dashboard.md) in your browser |
+| `python src/main.py` | The menu in the terminal, with all features |
+| `python src/cli.py --help` | Single [commands](docs/CLI.md) without questions |
+| `docker compose up -d` | The dashboard in a [container](docs/Docker.md) |
 
 ## Troubleshooting
 
 The errors below come from a virtual environment with the wrong Python version or with outdated packages. Delete the `venv` directory and follow the [installation](#installation) again. Do not install single packages in other versions by hand.
 
 - `No matching distribution found for misaki>=0.9.4`, or an import that hangs in `torch`: the environment does not use Python 3.12.
-- `No module named 'selenium.webdriver.firefox.firefox_binary'`, `No module named 'moviepy.video.fx.crop'` or `No module named 'moviepy.editor'`
+- `No module named ...`, for example `selenium.webdriver.firefox.firefox_binary`, `moviepy.editor` or `jsonschema`
 - `cannot import name 'compiler_class' from 'distutils.ccompiler'`
 
 For everything else, `python scripts/preflight_local.py` tells you what is missing.
@@ -101,6 +126,9 @@ For everything else, `python scripts/preflight_local.py` tells you what is missi
 ## Documentation
 
 - [Configuration](docs/Configuration.md)
+- [Dashboard](docs/Dashboard.md)
+- [Command line](docs/CLI.md)
+- [Docker](docs/Docker.md)
 - [YouTube Shorts](docs/YouTube.md)
 - [Twitter Bot](docs/TwitterBot.md)
 - [Affiliate Marketing](docs/AffiliateMarketing.md)
@@ -113,7 +141,7 @@ For everything else, `python scripts/preflight_local.py` tells you what is missi
 The `scripts` directory contains some helpers:
 
 - `bash scripts/setup_local.sh`: Sets up the project on macOS and Linux. It only fills in empty values of an existing `config.json`.
-- `python scripts/preflight_local.py`: Checks your Python version, packages, configuration and Ollama.
+- `python scripts/preflight_local.py`: Checks your Python version, packages, configuration and the services you selected.
 - `bash scripts/upload_video.sh`: Generates and uploads a YouTube Short for one of your accounts, without going through the menu.
 
 ## Contributing

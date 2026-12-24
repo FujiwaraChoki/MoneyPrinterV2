@@ -5,6 +5,7 @@ Trusted Types, suggestions for hashtags, late file name as title, slow upload.
 
 import json
 import os
+import signal
 import sys
 import threading
 
@@ -24,8 +25,8 @@ if SRC_DIR not in sys.path:
 
 import cache
 import config
+import youtube_studio as module
 from browser import BrowserError, create_firefox
-from classes import YouTube as module
 from classes.YouTube import YouTube
 
 DEFAULT_CHANNEL = "UCdefaultdefaultdefault1"
@@ -49,6 +50,8 @@ STUDIO_PAGE = """<!doctype html><meta charset="utf-8">
     <div class="spacer"></div>
     <tp-yt-paper-radio-button name="VIDEO_MADE_FOR_KIDS_MFK" aria-checked="false">Yes</tp-yt-paper-radio-button>
     <tp-yt-paper-radio-button name="VIDEO_MADE_FOR_KIDS_NOT_MFK" aria-checked="false">No</tp-yt-paper-radio-button>
+    <ytcp-button id="toggle-button">Show more</ytcp-button>
+    <ytcp-form-input-container id="tags-container" hidden><input id="text-input"></ytcp-form-input-container>
   </div>
   <div class="step" hidden>Video elements</div>
   <div class="step" hidden>Checks</div>
@@ -92,6 +95,14 @@ $('input').onchange = event => {
   }, 400)
 }
 
+const tags = []
+$('#toggle-button').onclick = () => { $('#tags-container').hidden = mode.noTags || !$('#tags-container').hidden }
+$('#text-input').addEventListener('input', event => {
+  const parts = event.target.value.split(',')
+  event.target.value = parts.pop()
+  tags.push(...parts)
+})
+
 const hashtag = () => /(^|\\s)[#@]\\S+$/.test(getSelection().anchorNode?.textContent.slice(0, getSelection().anchorOffset) || '')
 for (const box of [title, description]) {
   box.addEventListener('input', () => { list.hidden = !hashtag() })
@@ -126,7 +137,7 @@ const publish = () => fetch('/published', {
   method: 'POST',
   body: JSON.stringify({
     title: title.innerText, description: description.innerText,
-    kids: checked(0), visibility: checked(3),
+    kids: checked(0), visibility: checked(3), tags,
     uploading: progress.hasAttribute('uploading'), channel: location.pathname.split('/')[2],
   }),
 }).then(() => { dialog.hidden = true })
@@ -183,6 +194,8 @@ class Studio(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         self.server.published.append(json.loads(body))
+        if self.server.on_published:
+            self.server.on_published()
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -197,6 +210,7 @@ def studio(monkeypatch):
     server.mode = {"uploadTime": 600}
     server.visited, server.published = [], []
     server.signed_in, server.forced_channel = True, None
+    server.on_published = None
     server.url = f"http://127.0.0.1:{server.server_port}"
     threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
     monkeypatch.setattr(module, "YOUTUBE_STUDIO_URL", server.url)
@@ -229,7 +243,7 @@ def _configure(root, **values):
 
 @pytest.fixture
 def youtube(tmp_path, monkeypatch, studio, firefoxes):
-    for target in (config, cache, module):
+    for target in (config, cache):
         monkeypatch.setattr(target, "ROOT_DIR", str(tmp_path))
     (tmp_path / "profile").mkdir()
     _configure(tmp_path, is_for_kids=False)
@@ -241,6 +255,7 @@ def youtube(tmp_path, monkeypatch, studio, firefoxes):
     youtube.metadata = {
         "title": "Why cats \U0001F63A sleep, isn't it cute? #cats #shorts",
         "description": "First line\n\nTags: #cats #日本\nLast \U0001F600 line\twith #tag",
+        "tags": ["cats", "big cats", "日本"],
     }
     return youtube
 
@@ -265,6 +280,7 @@ def test_upload(youtube, studio, firefoxes, capsys):
     assert video["kids"] == "VIDEO_MADE_FOR_KIDS_NOT_MFK"
     assert video["uploading"] is False
     assert video["channel"] == DEFAULT_CHANNEL
+    assert video["tags"] == ["cats", "big cats", "日本"]
 
     url = f"https://www.youtube.com/watch?v={VIDEO_ID}"
     assert youtube.uploaded_video_url == url
@@ -287,9 +303,9 @@ def test_clear_is_blocked_by_the_test_page(youtube, studio):
 
 def test_configured_channel_for_kids_with_warning_and_without_link(youtube, studio, tmp_path):
     # Issue 83
-    _configure(tmp_path, verbose=False, is_for_kids=True)
+    _configure(tmp_path, verbose=False, is_for_kids=True, youtube_visibility="private")
     studio.mode.update(warning=True, noLink=True)
-    other = YouTube("yt-1", "nick", youtube._fp_profile_path, "space", "English", channel_id=OTHER_CHANNEL)
+    other = YouTube("yt-1", "nick", youtube._studio._fp_profile_path, "space", "English", channel_id=OTHER_CHANNEL)
     other.video_path, other.metadata = youtube.video_path, youtube.metadata
 
     assert other.upload_video() is True
@@ -297,6 +313,7 @@ def test_configured_channel_for_kids_with_warning_and_without_link(youtube, stud
     (video,) = studio.published
     assert video["channel"] == OTHER_CHANNEL
     assert video["kids"] == "VIDEO_MADE_FOR_KIDS_MFK"
+    assert video["visibility"] == "PRIVATE"
     assert "/" not in studio.visited
     # Taken from the list of videos, where the first one is an older video
     assert other.uploaded_video_url.endswith(VIDEO_ID)
@@ -304,7 +321,7 @@ def test_configured_channel_for_kids_with_warning_and_without_link(youtube, stud
 
 def test_wrong_channel_is_refused(youtube, studio, capsys):
     studio.forced_channel = DEFAULT_CHANNEL
-    other = YouTube("yt-1", "nick", youtube._fp_profile_path, "space", "English", channel_id=OTHER_CHANNEL)
+    other = YouTube("yt-1", "nick", youtube._studio._fp_profile_path, "space", "English", channel_id=OTHER_CHANNEL)
     other.video_path, other.metadata = youtube.video_path, youtube.metadata
 
     assert other.upload_video() is False
@@ -333,6 +350,22 @@ def test_failures_have_a_reason(youtube, studio, monkeypatch, capsys, mode, mess
     assert message in output
     assert studio.published == []
     assert youtube.get_videos() == []
+    # Only after the last click, nobody knows whether the video is online
+    assert ("may be online already" in youtube.upload_error) == ("stuck" in mode)
+    assert "UploadError" not in youtube.upload_error
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses POSIX signals")
+def test_a_browser_that_crashes_after_the_upload_is_no_simple_failure(youtube, studio, firefoxes):
+    studio.on_published = lambda: os.kill(
+        firefoxes[0].capabilities["moz:processID"], signal.SIGKILL
+    )
+
+    assert youtube.upload_video() is False
+
+    assert len(studio.published) == 1
+    assert "Firefox stopped answering" in youtube.upload_error
+    assert "may be online already, so check YouTube Studio" in youtube.upload_error
 
 
 def test_signed_out_profile(youtube, studio, monkeypatch, capsys):
@@ -346,25 +379,37 @@ def test_ctrl_c_is_not_swallowed_and_closes_firefox(youtube, monkeypatch):
     def interrupt(name, label):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(youtube, "_select_radio", interrupt)
+    monkeypatch.setattr(youtube._studio, "_select_radio", interrupt)
     with pytest.raises(KeyboardInterrupt):
         youtube.upload_video()
 
 
-def test_published_video_counts_as_uploaded(youtube, studio, tmp_path, capsys):
+def test_published_video_counts_as_uploaded(youtube, studio, monkeypatch, capsys):
     # Otherwise the user uploads it again
     cache.remove_account("youtube", "yt-1")
-    studio.mode["lateTitle"] = True
-    assert youtube.upload_video() is True
+    monkeypatch.setattr(module, "TAGS_TIMEOUT", 1)
+    studio.mode.update(lateTitle=True, noTags=True)
+    stages = []
+    youtube._on_progress = lambda *progress: stages.append(progress)
+
+    assert youtube.upload_video("public") is True
+
     (video,) = studio.published
+    assert video["visibility"] == "PUBLIC"
+    assert {stage for stage, _, _ in stages} == {"upload"}
+    fractions = [fraction for _, fraction, _ in stages]
+    assert fractions == sorted(fractions) and fractions[0] == 0
     assert _words(video["title"]) == _words(youtube.metadata["title"])
-    assert "Could not save the video in the list" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "Could not save the video in the list" in output
+    assert "did not accept the tags" in output
 
 
 def test_missing_video_or_browser(youtube, firefoxes, monkeypatch, capsys):
     path, youtube.video_path = youtube.video_path, "/gone.mp4"
     assert youtube.upload_video() is False
     assert "There is no video to upload: /gone.mp4" in capsys.readouterr().out
+    assert "There is no video to upload" in youtube.upload_error
     assert firefoxes == []
 
     def fail(path):
@@ -372,5 +417,7 @@ def test_missing_video_or_browser(youtube, firefoxes, monkeypatch, capsys):
 
     youtube.video_path = path
     monkeypatch.setattr(module, "create_firefox", fail)
+    assert youtube.upload_video("secret") is False
+    assert "Unknown visibility 'secret'" in youtube.upload_error
     assert youtube.upload_video() is False
     assert "The profile is in use" in capsys.readouterr().out

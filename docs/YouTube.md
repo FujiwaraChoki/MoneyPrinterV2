@@ -1,49 +1,48 @@
 # YouTube Shorts Automater
 
-MPV2 uses a similar implementation of V1 (see [MPV1](https://github.com/FujiwaraChoki/MoneyPrinter)), to generate Video-Files and upload them to YouTube Shorts.
+MPV2 writes a script about a topic, illustrates it, reads it out, adds captions and music, and uploads the finished Short to YouTube.
 
-In contrast to V1, V2 uses AI generated images as the visuals for the video, instead of using stock footage. This makes the videos more unique and less likely to be flagged by YouTube. V2 also supports music right from the get-go.
+## Setup
 
-## Relevant Configuration
+1. Choose a language model and an image service, see [Configuration.md](./Configuration.md). With a [ChatGPT plan](./Configuration.md#chatgpt), you need no API key for the language model, but still a service for the images.
+2. Create a YouTube account in MPV2, in the dashboard, the menu or with `python src/cli.py accounts add`:
 
-In your `config.json`, you need the following attributes filled out, so that the bot can function correctly.
+| Field | Description |
+| --- | --- |
+| Nickname | The name of the account in MPV2. |
+| Firefox profile | The [profile](./Configuration.md#firefox-profile) that is logged in to YouTube. Only needed to publish: without one, you can create drafts and schedules that keep the Shorts as drafts. |
+| Niche | What the channel is about, e.g. `space facts`. |
+| Language | The language of the script, voice, title and description. |
+| Channel ID | Only if the Google account has several channels: the ID of the one to upload to. It starts with `UC`. |
+| Voice and style | Optional, e.g. `dry humour, talks to beginners`. It shapes the topics, scripts, titles and descriptions. |
 
-```json
-{
-  "headless": true,
-  "ollama_base_url": "http://127.0.0.1:11434",
-  "ollama_model": "llama3.2:3b",
-  "nanobanana2_api_key": "Your Gemini API key",
-  "nanobanana2_model": "gemini-3.1-flash-image-preview",
-  "tts_voice": "Jasper",
-  "stt_provider": "local_whisper",
-  "whisper_model": "base",
-  "font": "bold_font.ttf",
-  "script_sentence_length": 4,
-  "zip_url": "",
-  "threads": 4,
-  "is_for_kids": false
-}
-```
+For other languages than English, set `tts_provider` to `auto` or `edge`. The default voice only speaks English.
 
-All values are explained in [Configuration.md](./Configuration.md).
+## How a Short is made
 
-The voiceover only speaks English, whatever language an account has.
+1. **Topic**: the language model finds one that fits the niche and is not about the same as the last 30 titles and topics of the account. If you enter a topic, it is used as it is.
+2. **Script**: the script, a matching description for every image, the title, the description and the tags.
+3. **Images**: up to 10, depending on the length of the script. If an image fails, the one next to it is shown longer.
+4. **Voice**: the script is read out.
+5. **Captions**: MPV2 finds out when each word is spoken.
+6. **Render**: slow camera movements, crossfades, captions with the spoken word highlighted, and music that gets quieter under the voice. The result is a 1080x1920 MP4 file with 30 frames per second.
 
-When you create a YouTube account in MPV2, you are asked for the [Firefox profile](./Configuration.md#firefox-profile) that is logged in to YouTube. If the Google account has several channels, also enter the ID of the channel to upload to (it starts with `UC`).
+Language models make mistakes and invent facts. Watch every Short and check its claims before you publish it.
 
-Firefox is only needed to upload. Every generated video is also kept in the `output/` directory, so you can use it without uploading it. Uploaded videos are unlisted.
+## Drafts
 
-Background music is optional: put audio files into the `Songs/` directory, or set `zip_url` to a ZIP file that contains some.
+Every video is saved as a draft in `output/`, in its own folder with `video.mp4`, `thumbnail.jpg` and `draft.json`. You can watch and edit it, publish it later, or use the video without uploading it. The folder stays after publishing until you delete the draft.
 
-## Custom Topics
+If publishing was interrupted, or Firefox stopped answering after the last click, MPV2 cannot know whether the video is online. The draft is then marked as `failed`, and the first attempt to publish it after a crash is refused with this warning. Look into YouTube Studio before you publish the draft again.
 
-By default, MPV2 asks the LLM to come up with a video idea based on the account's niche. If you already know what the Short should be about, pick **Upload Short with custom topic** from the YouTube menu instead of **Upload Short**.
+Uploaded videos are unlisted, unless you choose something else or change `youtube_visibility`. After the upload, MPV2 can also post the Short on TikTok and Instagram, see [PostBridge.md](./PostBridge.md).
 
-You will be prompted for the topic / video idea, e.g. `Why index funds beat stock picking`. The topic generation step is skipped and your text is used as the subject for the script, title, description and image prompts. Everything else (script, metadata, images, voiceover, subtitles, upload, Post Bridge cross-post) works exactly the same.
+## Music
 
-Leaving the topic empty returns you to the menu without generating anything.
+Put audio files into `Songs/`, or set `zip_url` to a ZIP file that contains some. It is downloaded before the next Short, if `Songs/` is empty. MPV2 picks a random song for each video. Only use music that you are allowed to publish.
 
-## Scheduled uploads
+## Schedules
 
-**Setup CRON Job** generates and uploads a Short once, twice (10:00 and 16:00) or three times (08:00, 12:00 and 18:00) a day. The jobs only run while MPV2 is open, and are gone once you quit it. If you quit with **Quit** while a job is running, MPV2 waits for it to finish. Ctrl+C at a menu question stops it.
+A schedule creates a Short every day at the times you choose, and publishes it or keeps it as a draft. You can set it up in the dashboard, with **Setup CRON Job** in the menu, or with `python src/cli.py schedule add`.
+
+Schedules are saved, but they only run while MPV2 is open: the menu, the dashboard or `python src/cli.py schedule run`. Times that were missed while it was closed are skipped, except for the last five minutes.

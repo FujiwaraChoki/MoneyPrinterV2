@@ -13,6 +13,8 @@ Outreach finds local businesses on Google Maps, looks for an email address on th
   "scraper_timeout": 300,
   "outreach_message_subject": "A question for {{COMPANY_NAME}}",
   "outreach_message_body_file": "outreach_message.html",
+  "outreach_max_emails": 50,
+  "outreach_email_pause": 10,
   "email": {
     "smtp_server": "smtp.gmail.com",
     "smtp_port": 587,
@@ -35,9 +37,27 @@ Gmail needs an [app password](https://support.google.com/accounts/answer/185833)
 
 1. MPV2 checks the configuration and the message. If something is missing, it stops before anything is scraped.
 2. The scraper runs for up to `scraper_timeout` seconds. Businesses found by then are used. Results of earlier runs are deleted first.
-3. MPV2 downloads the website of every business and uses the first suitable email address. Automated and placeholder addresses such as `noreply@` or `user@example.com` are ignored, and no address is used twice in the same run.
+3. MPV2 downloads the website of every business and uses the first suitable email address. Automated and placeholder addresses such as `noreply@` or `user@example.com` are ignored, and no address is used twice.
 4. You see the list of all recipients. Nothing is sent unless you answer `yes`.
-5. The emails are sent one by one.
+5. The emails are sent one by one, with a pause of `outreach_email_pause` seconds. A run sends at most `outreach_max_emails`. The next run goes on with the rest.
+
+## Who is not contacted again
+
+MPV2 remembers in `.mp/outreach.json` whom it has contacted, and never writes to the same address twice. If your message does not tell how to opt out, a sentence about it is added at the end.
+
+MPV2 does not read your inbox. If somebody asks you to stop, add the address yourself:
+
+```bash
+python src/cli.py outreach opt-out info@example.com
+# Everyone at this domain
+python src/cli.py outreach opt-out @example.com
+# Who was contacted, and who opted out
+python src/cli.py outreach contacts
+```
+
+If `.mp/outreach.json` is damaged, nothing is sent until you repair it.
+
+## Results
 
 The businesses and the addresses that were found are in `.mp/scraper_results.csv`. Copy this file if you want to keep it: the next run replaces it, and MPV2 deletes it with its temporary files after a day.
 

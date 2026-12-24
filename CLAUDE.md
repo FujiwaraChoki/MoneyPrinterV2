@@ -4,85 +4,97 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-MoneyPrinterV2 (MPV2) is a Python 3.12 CLI tool that automates four online workflows:
-1. **YouTube Shorts** — generate video (LLM script → TTS → images → MoviePy composite) and upload via Selenium
-2. **Twitter/X Bot** — generate and post tweets via Selenium
-3. **Affiliate Marketing** — scrape Amazon product info, generate pitch, share on Twitter
-4. **Local Business Outreach** — scrape Google Maps (Go binary), find emails on their websites, send cold outreach via SMTP after confirmation
+MoneyPrinterV2 (MPV2) is a Python 3.12 application that automates four online workflows:
+1. **YouTube Shorts**: generate a video (script, images, voice, captions, render), keep it as a draft, upload it via Selenium
+2. **Twitter/X Bot**: generate and publish posts via Selenium
+3. **Affiliate Marketing**: scrape Amazon product info, generate a pitch, share it on Twitter
+4. **Local Business Outreach**: scrape Google Maps (Go binary), find emails on the websites, send them a message via SMTP after confirmation
 
-There is no web UI, no REST API, no CI, and no linting config. Tests are in `tests/` (pytest).
+It has a menu, a command line and a local web dashboard. Affiliate Marketing and Outreach only run from the menu.
 
-## Running the Application
+## Commands
 
 ```bash
 # First-time setup
 cp config.example.json config.json   # then fill in values
 python3.12 -m venv venv && source venv/bin/activate   # 3.13+ does not work (KittenTTS)
-pip install -r requirements.txt
+pip install -r requirements.txt -r requirements-dev.txt
 
-# Or, on macOS and Linux: does all of the above, and fills in an empty Firefox profile and Ollama model
+# Or, on macOS and Linux (without the development tools)
 bash scripts/setup_local.sh
 
-# Preflight check (Python version, packages, config, Ollama)
+# Check Python, packages, configuration and the selected services
 python scripts/preflight_local.py
 
 # Run
-python src/main.py
+python src/main.py             # menu
+python src/cli.py dashboard    # web dashboard on http://127.0.0.1:8765
+python src/cli.py --help       # single commands
 
-# Tests
-pip install -r requirements-dev.txt
-python -m pytest tests
+# Before every commit. CI (.github/workflows/ci.yml) runs the same
+ruff check .
+python -m pytest -n auto --dist worksteal
 ```
 
-`python src/main.py` adds `src/` to `sys.path`, so all imports use bare module names (e.g., `from config import *`, not `from src.config import *`).
+Running a file in `src/` puts `src/` on `sys.path`, so all imports use bare module names (`from config import get_verbose`, not `from src.config import ...`).
 
 ## Architecture
 
-### Entry Points
-- `src/main.py` — interactive menu loop (primary)
-- `src/cron.py` — non-interactive runner invoked by the scheduler as a subprocess: `python src/cron.py <platform> <account_uuid> [ollama_model]`
+### Entry points
+- `src/main.py`: the interactive menu
+- `src/cli.py`: commands without questions, JSON output with `--json`, exit codes in its docstring
+- `src/cron.py`: one job without questions, started by the scheduler as a subprocess: `python src/cron.py <youtube|twitter> <account_id> [model]` or `python src/cron.py schedule <schedule_id> [model]`
+- `src/web/server.py`: the dashboard (FastAPI and uvicorn, plain JavaScript modules in `src/web/static/`, no build step)
 
-### Provider Pattern
-Two service categories use a string-based dispatch pattern configured in `config.json`:
+All of them generate and publish through **`src/pipeline.py`** (`create_short`, `publish_draft`, `generate_tweet`, `publish_tweet`, `run_schedule`). Put new behaviour there and not into one of the entry points.
+
+### Providers
+Chosen by a string in `config.json`:
 
 | Category | Config key | Options |
 |---|---|---|
-| LLM | `ollama_model` | Ollama (via `ollama` Python SDK). If empty, user picks from available models at startup. |
-| Image gen | — | `nanobanana2` (Gemini image API) |
-| STT | `stt_provider` | `local_whisper`, `third_party_assemblyai` |
+| Text | `llm_provider` | `ollama`, `chatgpt`, `openai`, `openrouter`, `groq`, `custom` |
+| Images | `image_provider` | `gemini`, `openai`, `pexels` |
+| Voice | `tts_provider` | `kitten` (English only), `edge`, `openai`, `auto` |
+| Speech recognition | `stt_provider` | `local_whisper`, `third_party_assemblyai` |
 
-LLM always uses the local Ollama server. Image generation always uses Nano Banana 2.
+### Key modules
+- **`src/llm_provider.py`**: `generate_text()` and `generate_json()` for all text providers. Raise `LLMError`, never return an empty text
+- **`src/chatgpt.py`**: signs in with ChatGPT and writes texts with the plan of the user, like OpenAI documents it for [open source apps](https://developers.openai.com/siwc/token-sharing-open-source). Only the Responses API with `store: false` and `stream: true` is allowed, without parameters like `temperature`, and no images or voices. A refresh token works once, so tokens are only read and renewed inside `_Store`, which locks `.mp/chatgpt.json`. Tokens must never end up in messages, logs or the page
+- **`src/image_provider.py`**: `generate_image()` for all image providers. **`src/api_client.py`** sends the requests of both, with retries and errors that never contain the key
+- **`src/storyboard.py`**: everything that is written for a video (topic, script, scenes with image prompts, title, description, tags) and when each scene is spoken
+- **`src/classes/YouTube.py`**: the steps from the topic to the video file
+- **`src/classes/Tts.py`**: the voices. Some report when each word is spoken, for the others Whisper or AssemblyAI finds out
+- **`src/video/`**: the renderer. Pillow moves the camera over the images, FFmpeg (from `imageio-ffmpeg`) draws the captions, mixes the sound and encodes. Styles are in `captions.py`
+- **`src/youtube_studio.py`** uploads to YouTube Studio, **`src/classes/Twitter.py`** writes and publishes posts, **`src/browser.py`** starts and stops Firefox
+- **`src/drafts.py`**: finished videos in `output/<id>/` (`video.mp4`, `thumbnail.jpg`, `draft.json`), with the status `draft`, `publishing`, `published` or `failed`. The entry points change texts with `edit_draft()`, which refuses uploaded drafts. `scheduler.recover_drafts()` marks drafts of a crashed process as `failed`
+- **`src/schedules.py`**: the saved schedules and their next run. **`src/scheduler.py`** runs them in a background thread, and `exclusive_work()` lets only one process generate or publish at a time
+- **`src/accounts.py`** checks and changes accounts, **`src/cache.py`** stores them, **`src/locks.py`** has the locks between processes, **`src/contacts.py`** remembers who was contacted by the outreach and who opted out
+- **`src/config.py`**: `DEFAULTS` and one getter per value. `load_config()` is cached until `config.json` changes
+- **`src/web/`**: `security.py` decides which requests are answered, `jobs.py` runs the slow work in one thread, `settings.py` describes the settings page
 
-### Key Modules
-- **`src/llm_provider.py`** — unified `generate_text(prompt)` function using the Ollama Python SDK. Raises `LLMError`, never returns an empty string
-- **`src/config.py`** — `load_config()` (cached until `config.json` changes) and one getter function per value, with defaults for missing keys. `ROOT_DIR` = project root, derived from `__file__`
-- **`src/cache.py`** — JSON file persistence in `.mp/` directory (accounts, videos, posts, products), written atomically
-- **`src/browser.py`** — `create_firefox(profile_path)` and `quit_browser(browser)`, used by all Selenium code. Raises `BrowserError`
-- **`src/scheduler.py`** — runs the scheduled jobs in a background thread, one at a time and never together with a menu action (`exclusive_work()`)
-- **`src/output.py`** — moves finished videos to `output/`
-- **`src/constants.py`** — menu strings, Selenium selectors (YouTube Studio, X.com, Amazon)
-- **`src/classes/YouTube.py`** — most complex class; full pipeline: topic → script → metadata → image prompts → images → TTS → subtitles → MoviePy combine → Selenium upload
-- **`src/classes/Twitter.py`** — Selenium automation against x.com
-- **`src/classes/AFM.py`** — Amazon scraping + LLM pitch generation
-- **`src/classes/Outreach.py`** — Google Maps scraper (requires Go) + email sending via smtplib
-- **`src/classes/Tts.py`** — KittenTTS wrapper
+### Data
+State is in `.mp/` as JSON files (`youtube.json`, `twitter.json`, `afm.json`, `schedules.json`, `outreach.json`, and `chatgpt.json` with the ChatGPT login), written atomically and under a file lock. `.mp/` also holds temporary files. Their names start with the process ID, and `rem_temp_files()` only removes those of the current process and files older than a day, because other processes may be working.
 
-### Data Storage
-All persistent state lives in `.mp/` at the project root as JSON files (`youtube.json`, `twitter.json`, `afm.json`). This directory also serves as scratch space for temporary WAV, PNG, SRT, and MP4 files — their names start with the process ID, and `rem_temp_files()` only removes those of the current process and files older than a day, because other processes may be generating a video. Finished videos are moved to `output/`.
+### Browser automation
+Selenium 4 uses Firefox profiles in which the user is already logged in. MPV2 never logs in. The browser starts only when something is uploaded or posted. If a click may have published something, the code never tries again by itself, and for YouTube the error contains `CHECK_STUDIO_MESSAGE`. A YouTube account may have no profile, `accounts.check_firefox_access()` checks it before publishing.
 
-### Browser Automation
-Selenium 4 uses pre-authenticated Firefox profiles (never handles login), and Selenium Manager finds geckodriver. The browser starts lazily, only when something is uploaded or posted. The profile path is stored per-account in the cache JSON and also in `config.json` as a default.
+### Schedules
+They run only while the menu, the dashboard or `cli.py schedule run` is open. Of several open processes, one starts the jobs.
 
-### CRON Scheduling
-Uses Python's `schedule` library (in-process, not OS cron), so jobs only run while the app is open. A scheduled job runs `src/cron.py` in a subprocess, with the same Python interpreter and in its own process group: Ctrl+C in the menu does not reach it, `scheduler.abort()` stops it when the app exits.
+### Dashboard design
+Neutral and quiet: the videos are the only colour, each page has one filled button, green and red only say how something went. Colours, radii and shadows are variables at the top of `css/app.css`, with a light and a dark set (the dark one is there twice, for the system and for the switch). The policy of the page forbids inline styles and other servers. Look at changes in both themes, at 1600 and at 390 pixels.
 
-## Configuration
+### Dashboard security
+It can publish and it stores API keys. Every request must name this computer in its `Host` header, and changes need the token of the page. Secrets are never sent to the page. Another host than the local one needs a `dashboard_password` with at least 12 characters. Do not weaken this for Docker or tests.
 
-All config lives in `config.json` at the project root. See `config.example.json` for the full template and `docs/Configuration.md` for reference. Key external dependencies to configure:
-- **Firefox profile** — must be pre-logged-in to target platforms (`firefox_profile`)
-- **Ollama** — for LLM text generation (via `ollama` Python SDK)
-- **Nano Banana 2** — for image generation (Gemini image API)
-- **Go** — only needed for Outreach (Google Maps scraper)
+## Adding a setting
+
+Every setting needs: an entry in `DEFAULTS` and a getter in `src/config.py`, the same default in `config.example.json`, a field in `src/web/settings.py`, a row in `docs/Configuration.md` and a test in `tests/test_config.py`. New keys are optional, so that old config files keep working.
+
+## Tests
+
+`tests/` has one file per module. Prefer real behaviour (tiny videos, local HTML in headless Firefox, local HTTP and SMTP servers) over mocks. Tests never contact real services and never read or write the `config.json`, `.mp/` or `output/` of the developer.
 
 ## Contributing
 
