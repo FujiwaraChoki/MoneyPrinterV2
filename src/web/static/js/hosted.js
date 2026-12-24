@@ -67,7 +67,7 @@ function linkSent(email) {
 
 function signUp(show) {
   const email = emailInput();
-  const { shorts_per_day: perDay } = state.hosted;
+  const { shorts_per_day: perDay, price } = state.hosted;
   const topic = getWaitingTopic();
   return [
     h("h1", {}, "Turn a topic into a Short"),
@@ -77,7 +77,7 @@ function signUp(show) {
       await publicRequest("/api/link", { email: email.value });
       show(linkSent(email.value));
     }),
-    h("p", { class: "help" }, `Free, up to ${plural(perDay, "Short", "Shorts")} per day. You connect your own accounts for texts and images, free ones are enough.`),
+    h("p", { class: "help" }, price ? `The account is free. ${priceText(price)} once you want to make them.` : `Free, up to ${plural(perDay, "Short", "Shorts")} per day.`, " You connect your own accounts for texts and images, free ones are enough."),
     h("p", { class: "outside-switch" }, "Have an account? ", h("a", { class: "text-link", href: "#/login" }, "Log in")),
   ];
 }
@@ -126,8 +126,9 @@ function about() {
     part("Your Shorts", `Videos and their texts are deleted ${plural(days, "day", "days")} after they were made. Download what you want to keep.`,
       videoHost && `The video files are kept at ${videoHost}. Only links that this server makes for you open them, and each works for one hour.`,
       "Topics and scripts are sent to the services for texts, images and voices that you select in the settings."),
+    state.hosted.price && part("Your payments", "You pay on a page of Stripe. This server never sees your card, it only stores which customer you are at Stripe and until when you have paid."),
     part("The rules", "You are responsible for what you make and publish. Do not use this for spam, or to deceive or harm anybody. Accounts that do are blocked."),
-    part("Leaving", "Under Settings, you can delete your account with everything in it. That happens right away."),
+    part("Leaving", `Under Settings, you can delete your account with everything in it. That happens right away${state.hosted.price ? ", and ends your subscription" : ""}.`),
     contact && h("p", {}, "Questions? Write to ", h("a", { class: "text-link", href: `mailto:${contact}` }, contact), "."),
     h("p", {}, link("Back", "/")),
   ];
@@ -153,7 +154,20 @@ export function showOutside(app, hash, onLogin) {
   else show(signUp(show));
 }
 
+/** "$29 a month for 60 Shorts" */
+export const priceText = (price) => `${price.text ? `${price.text} a ${price.interval}` : "A subscription"} for ${price.shorts} Shorts`;
+
+const day = (seconds) => new Date(seconds * 1000).toLocaleDateString("en", { day: "numeric", month: "long" });
+
+/** What the subscription is doing, in one sentence. */
+export function planText(plan) {
+  if (plan.is_unpaid) return "The last payment did not work. Update your card to go on.";
+  if (!plan.is_active) return "You have no subscription.";
+  return `${plan.shorts} of ${plan.shorts_per_month} Shorts made this month. ${plan.is_ending ? "Your subscription ends" : "It renews"} on ${day(plan.ends)}.`;
+}
+
 export function usageText(usage) {
+  if (usage.plan) return `${usage.plan.shorts} of ${usage.plan.shorts_per_month} Shorts made this month`;
   return `${usage.shorts_today} of ${plural(usage.shorts_per_day, "Short", "Shorts")} made today`;
 }
 
@@ -180,7 +194,7 @@ function deleteAccount() {
       },
     },
     h("div", { class: "dialog-body" },
-      h("p", {}, "This deletes your Shorts, your keys and your account from this server. You cannot get them back."),
+      h("p", {}, `This deletes your Shorts, your keys and your account from this server. You cannot get them back.${state.hosted.price ? " A subscription ends right away, without a refund for the rest of the month." : ""}`),
       field("Your password", password), problem),
     h("footer", { class: "dialog-actions" }, button("Cancel", { onclick: close }), submit));
   });
@@ -190,7 +204,7 @@ function deleteAccount() {
 export function accountSection() {
   const { email } = state.hosted;
   const usage = h("p", { class: "help" });
-  api("/api/usage").then((next) => { usage.textContent = `${usageText(next)}. The day starts at midnight UTC.`; }).catch(() => {});
+  api("/api/usage").then((next) => { usage.textContent = next.plan ? planText(next.plan) : `${usageText(next)}. The day starts at midnight UTC.`; }).catch(() => {});
 
   return h("section", { class: "settings-group", id: "group-account", "aria-labelledby": "title-account" },
     h("div", { class: "settings-title" }, h("h2", { id: "title-account", tabindex: "-1" }, "Account")),
@@ -198,6 +212,7 @@ export function accountSection() {
       h("div", { class: "field setting-plain" }, h("h3", {}, email), usage),
       h("div", { class: "field setting-plain" }, choices("Theme of this browser", "theme",
         Object.entries(THEMES).map(([value, label]) => ({ value, label })), getTheme(), setTheme)),
+      state.hosted.price && h("div", { class: "field setting-plain actions" }, link("Your subscription", "#/plan")),
       h("div", { class: "field setting-plain actions" },
         button("Log out", { onclick: () => window.dispatchEvent(new CustomEvent("mpv2-logout")) }),
         button("Change password", {

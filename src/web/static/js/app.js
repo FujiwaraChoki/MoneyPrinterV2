@@ -9,6 +9,7 @@ import { renderAccounts } from "./pages/accounts.js";
 import { renderCreate } from "./pages/create.js";
 import { renderDraft } from "./pages/draft.js";
 import { renderHome } from "./pages/home.js";
+import { renderPlan } from "./pages/plan.js";
 import { renderPosts } from "./pages/posts.js";
 import { renderSchedules } from "./pages/schedules.js";
 import { renderSettings } from "./pages/settings.js";
@@ -20,6 +21,7 @@ const PAGES = [
   { path: "accounts", label: "Accounts", icon: "accounts", render: renderAccounts },
   { path: "schedules", label: "Schedules", icon: "schedules", render: renderSchedules, isLocal: true },
   { path: "settings", label: "Settings", icon: "settings", render: renderSettings },
+  { path: "plan", label: "Subscription", render: renderPlan, isHidden: true },
 ];
 
 const THEME_ICONS = { system: "system", light: "sun", dark: "moon" };
@@ -60,7 +62,7 @@ function buildFrame() {
     h("nav", { class: "nav", "aria-label": "Main" },
       h("a", { class: "brand", href: "#/home", "aria-label": "MoneyPrinter, home" },
         icon("brand"), h("span", {}, "MoneyPrinter")),
-      h("ul", {}, PAGES.filter((entry) => !(state.hosted && entry.isLocal)).map((entry) => h("li", { class: entry.class },
+      h("ul", {}, PAGES.filter((entry) => !entry.isHidden && !(state.hosted && entry.isLocal)).map((entry) => h("li", { class: entry.class },
         h("a", { href: `#/${entry.path}`, dataset: { path: entry.path } },
           icon(entry.icon),
           h("span", { class: "nav-label" }, entry.label),

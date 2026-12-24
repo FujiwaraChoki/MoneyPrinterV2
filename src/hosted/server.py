@@ -5,6 +5,7 @@ Requests without a login only reach a small application with the page, signing u
 logging in. All others go to the dashboard of the user their session belongs to.
 """
 
+import asyncio
 import ctypes
 import ipaddress
 import json
@@ -19,18 +20,23 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.requests import ClientDisconnect
 
+from hosted.billing import MAX_EVENT_BYTES, Billing, BillingError, StripeSettings
 from hosted.limits import Limits
 from hosted.mail import Mailer, MailError, write_link_mail
 from hosted.rates import DAY
 from hosted.storage import Storage
 from hosted.store import SESSION_SECONDS, Store, StoreError, clean_email, get_mailbox
 from hosted.workspace import HostedAccess, Server, Workspaces, describe_server
-from web.security import Guard
+from web.security import BODY_SECONDS, Guard
 from web.server import STATIC_DIR, _add_error_handlers
 
 # These work without a login, also for somebody who is logged in
 PUBLIC_PATHS = ("/api/login", "/api/link", "/api/password", "/api/health")
+
+# Where Stripe sends its messages
+EVENT_PATH = "/api/billing/events"
 
 # What visitors see first, and what users see
 LANDING_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "landing")
@@ -62,6 +68,34 @@ class LinkBody(BaseModel):
 class PasswordBody(BaseModel):
     token: str = Field(max_length=200)
     password: str = Field(max_length=1000)
+
+
+def describe_cost(price: dict | None, shorts_per_day: int) -> tuple[str, str]:
+    """
+    Writes what the first page says about the price.
+
+    Args:
+        price (dict | None): See Billing.describe_price(), None if everything is free
+        shorts_per_day (int): The limit per user
+
+    Returns:
+        texts (tuple[str, str]): The short and the full version
+    """
+    if price is None:
+        return (
+            f"Free, up to {shorts_per_day} Shorts a day. You bring your own keys for texts and pictures. "
+            "Free ones are enough.",
+            "Nothing here. Texts and pictures come from services you connect with your own keys. "
+            "Groq and Pexels give you keys for free.",
+        )
+    cost = f"{price['text']} a {price['interval']}" if price["text"] else "A subscription"
+    return (
+        f"{cost} for {price['shorts']} Shorts. Cancel anytime. You bring your own keys for texts and pictures, "
+        "free ones are enough.",
+        f"{cost} for {price['shorts']} Shorts. You can cancel anytime and keep what you paid for until the end of "
+        "the month. Texts and pictures come from services you connect with your own keys. Groq and Pexels give you "
+        "keys for free.",
+    )
 
 
 def get_address(request: Request) -> str:
@@ -202,7 +236,9 @@ def _add_public_routes(
 class HostedApp:
     """The ASGI application that sends each request to the right place."""
 
-    def __init__(self, limits: Limits, mailer: Mailer, storage: Storage | None = None) -> None:
+    def __init__(
+        self, limits: Limits, mailer: Mailer, storage: Storage | None = None, stripe: StripeSettings | None = None
+    ) -> None:
         """
         Constructor for HostedApp Class.
 
@@ -210,13 +246,15 @@ class HostedApp:
             limits (Limits): The settings of the server
             mailer (Mailer): Sends the links
             storage (Storage | None): Where finished videos are kept, None for the disk
+            stripe (StripeSettings | None): For subscriptions, None if everything is free
 
         Returns:
             None
         """
         os.makedirs(limits.data_dir, exist_ok=True)
         self.store = Store(os.path.join(limits.data_dir, "users.db"))
-        self.workspaces = Workspaces(Server(limits, self.store, storage))
+        self._billing = Billing(stripe, limits, self.store) if stripe else None
+        self.workspaces = Workspaces(Server(limits, self.store, storage, self._billing))
         self._access = HostedAccess(limits, self.store, media_origin=self.workspaces.server.media_origin)
 
         self._public = FastAPI(title="MoneyPrinter", docs_url=None, redoc_url=None, openapi_url=None)
@@ -240,13 +278,18 @@ class HostedApp:
 
         with open(LANDING_PAGE, encoding="utf-8") as file:
             # Other websites that show a link need the whole address of the picture
-            landing = file.read().replace('content="/landing/', f'content="{limits.public_url}/landing/')
+            template = file.read().replace('content="/landing/', f'content="{limits.public_url}/landing/')
+
+        def write_landing() -> str:
+            billing = self._billing
+            lines = describe_cost(billing.describe_price() if billing else None, limits.shorts_per_day)
+            return template.replace("<!--cost-->", lines[0]).replace("<!--cost in full-->", lines[1])
 
         @self._public.api_route("/", methods=["GET", "HEAD"])
         async def show_start(request: Request) -> Response:
             headers = {"Cache-Control": "no-cache", "Vary": "Cookie"}
             if self.store.get_session_user(self._read_session(request.scope)) is None:
-                return HTMLResponse(landing, headers=headers)
+                return HTMLResponse(write_landing(), headers=headers)
             return FileResponse(APP_PAGE, headers=headers)
 
         @self._public.api_route("/app", methods=["GET", "HEAD"])
@@ -267,6 +310,9 @@ class HostedApp:
         """
         path = scope.get("path", "")
         user_id = None
+        if scope["type"] == "http" and path == EVENT_PATH and self._billing:
+            await self._take_event(scope, receive, send)
+            return
         if scope["type"] == "http" and path.startswith(("/api/", "/media/")) and path not in PUBLIC_PATHS:
             user_id = self.store.get_session_user(self._read_session(scope))
             if user_id is None and path != "/api/session":
@@ -285,6 +331,40 @@ class HostedApp:
                 return
             async with dashboard.working:
                 await app(scope, receive, send)
+
+    async def _take_event(self, scope, receive, send) -> None:
+        """
+        Answers a message from Stripe. It has a signature instead of a login.
+
+        Args:
+            scope (dict): The ASGI scope
+            receive (Callable): Gets the next message of the client
+            send (Callable): Sends a message to the client
+
+        Returns:
+            None
+        """
+        request, body = Request(scope, receive), b""
+        try:
+            async with asyncio.timeout(BODY_SECONDS):
+                async for chunk in request.stream():
+                    body += chunk
+                    if len(body) > MAX_EVENT_BYTES:
+                        await self._refuse(send, 413, "This is too large.", "")
+                        return
+            signature = request.headers.get("stripe-signature", "")
+            if not await asyncio.to_thread(self._billing.handle_event, body, signature):
+                await self._refuse(send, 400, "This does not come from Stripe.", "")
+                return
+        except (TimeoutError, ClientDisconnect):
+            await self._refuse(send, 408, "The request took too long.", "")
+            return
+        except BillingError as err:
+            # Stripe tries again later
+            print(f"Stripe: {err}", file=sys.stderr)
+            await self._refuse(send, 500, "Please send this again.", "")
+            return
+        await JSONResponse({})(scope, receive, send)
 
     def _read_session(self, scope) -> str:
         """
@@ -347,7 +427,9 @@ def _tidy_regularly(workspaces: Workspaces, is_stopped: threading.Event) -> None
             return
 
 
-def serve(limits: Limits, mailer: Mailer, storage: Storage | None, host: str, port: int) -> None:
+def serve(
+    limits: Limits, mailer: Mailer, storage: Storage | None, stripe: StripeSettings | None, host: str, port: int
+) -> None:
     """
     Runs the server until it gets SIGTERM.
 
@@ -355,6 +437,7 @@ def serve(limits: Limits, mailer: Mailer, storage: Storage | None, host: str, po
         limits (Limits): The settings of the server
         mailer (Mailer): Sends the links
         storage (Storage | None): Where finished videos are kept, None for the disk
+        stripe (StripeSettings | None): For subscriptions, None if everything is free
         host (str): The address to listen on
         port (int): The port to listen on
 
@@ -364,7 +447,7 @@ def serve(limits: Limits, mailer: Mailer, storage: Storage | None, host: str, po
     if sys.platform == "linux":
         # A worker has the same user, but must not read the passwords in this process
         ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
-    app = HostedApp(limits, mailer, storage)
+    app = HostedApp(limits, mailer, storage, stripe)
     server = uvicorn.Server(uvicorn.Config(
         app, host=host, port=port, log_level="warning", access_log=False, server_header=False,
         lifespan="off", timeout_graceful_shutdown=3, limit_concurrency=MAX_CONNECTIONS,

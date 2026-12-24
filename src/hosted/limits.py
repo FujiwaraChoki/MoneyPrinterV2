@@ -57,6 +57,8 @@ class Limits:
 
     # Per user
     shorts_per_day: int = 3
+    # Only with a subscription, see hosted.billing
+    shorts_per_month: int = 60
     posts_per_day: int = 30
     shorts_waiting: int = 2
     shorts_kept: int = 10

@@ -460,7 +460,11 @@ export class Press {
       { from: [0.0, y - 9.2, 8.4], to: [0, y - 9.4, 0], roll: 0, x: 0, lens: 34 },
     ];
     const shot = shots[clamp(index, 0, shots.length - 1)];
-    if (!tall) return { ...shot, y: 0 };
+    if (!tall) {
+      // Go back in narrower windows, or the gears would cover the text
+      const back = clamp(1.86 / this.camera.aspect, 1, 1.5);
+      return { ...shot, from: shot.from.map((value, axis) => mix(shot.to[axis], value, back)), y: 0 };
+    }
     // There is less room, and the text is below the press
     if (index <= 0) return { from: [-1.7, y - 3.2, 6.0], to: [0.1, y - 1.02, -0.1], roll: -0.13, x: 0, y: 0.27, lens: 40 };
     const [x, up, z] = shot.from;

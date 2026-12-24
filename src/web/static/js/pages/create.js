@@ -5,6 +5,7 @@ import { loadChatGPT, planNote, usageButton } from "../chatgpt.js";
 import { busy, button, choices, field, fill, h, link, update } from "../dom.js";
 import { duration } from "../format.js";
 import { forgetWaitingTopic, getWaitingTopic, usageText } from "../hosted.js";
+import { planPanel } from "./plan.js";
 import { cancelButton, describeJob, jobProgress, stageList } from "../jobs.js";
 
 // What the server calls a Short without a topic, see src/web/server.py
@@ -45,7 +46,11 @@ function resultPanel(job) {
 }
 
 export async function renderCreate(root, { signal }) {
-  const [everyAccount, chatgpt] = await Promise.all([api("/api/accounts"), loadChatGPT()]);
+  const [everyAccount, chatgpt, used] = await Promise.all([api("/api/accounts"), loadChatGPT(), state.hosted?.price && api("/api/usage")]);
+  if (used?.plan && !used.plan.is_active) {
+    fill(root, planPanel(used.plan));
+    return;
+  }
   const accounts = everyAccount.filter((account) => account.platform === "youtube");
 
   if (accounts.length === 0) {

@@ -56,6 +56,25 @@ CREATE TABLE IF NOT EXISTS usage (
     count INTEGER NOT NULL,
     PRIMARY KEY (user_id, day, kind)
 );
+CREATE TABLE IF NOT EXISTS subscriptions (
+    user_id TEXT PRIMARY KEY,
+    subscription TEXT NOT NULL,
+    customer TEXT NOT NULL,
+    status TEXT NOT NULL,
+    starts INTEGER NOT NULL,
+    ends INTEGER NOT NULL,
+    is_ending INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS periods (
+    user_id TEXT NOT NULL,
+    starts INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (user_id, starts)
+);
+CREATE TABLE IF NOT EXISTS notes (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -318,6 +337,9 @@ class Store:
         with self._lock:
             self._run("DELETE FROM links WHERE mailbox = ?", user["mailbox"])
             self._run("DELETE FROM sessions WHERE user_id = ?", user_id)
+            self._run("DELETE FROM subscriptions WHERE user_id = ?", user_id)
+            self._run("DELETE FROM periods WHERE user_id = ?", user_id)
+            self._run("DELETE FROM notes WHERE name = ?", f"checkout {user_id}")
             self._run("DELETE FROM users WHERE id = ?", user_id)
 
     # Links in emails
@@ -528,6 +550,134 @@ class Store:
         """
         row = self._get_one("SELECT sum(count) AS count FROM usage WHERE day = ? AND kind = ?", _today(), kind)
         return row["count"] or 0
+
+    # Subscriptions, see hosted.billing
+
+    def get_subscription(self, user_id: str) -> dict | None:
+        """
+        Gets what is known about the subscription of a user.
+
+        Args:
+            user_id (str): The ID of the user
+
+        Returns:
+            subscription (dict | None): The last one, None if there never was one
+        """
+        return self._get_one(
+            "SELECT subscription, customer, status, starts, ends, is_ending FROM subscriptions WHERE user_id = ?", user_id
+        )
+
+    def save_subscription(
+        self, user_id: str, subscription: str, customer: str, status: str, starts: int, ends: int, is_ending: bool
+    ) -> None:
+        """
+        Replaces what is known about the subscription of a user.
+
+        Args:
+            user_id (str): The ID of the user
+            subscription (str): The ID at Stripe
+            customer (str): The ID of the customer at Stripe
+            status (str): The status at Stripe
+            starts (int): When the paid month started
+            ends (int): When it ends
+            is_ending (bool): Whether it is not renewed
+
+        Returns:
+            None
+        """
+        self._run(
+            "INSERT OR REPLACE INTO subscriptions VALUES (?, ?, ?, ?, ?, ?, ?)",
+            user_id, subscription, customer, status, starts, ends, int(is_ending),
+        )
+
+    def list_overdue(self, now: int, ended: tuple[str, ...]) -> list[str]:
+        """
+        Finds users whose paid month is over, without news about the next one.
+
+        Args:
+            now (int): The time
+            ended (tuple[str, ...]): The statuses of subscriptions that do not go on
+
+        Returns:
+            user_ids (list[str]): The IDs of the users
+        """
+        with self._lock:
+            rows = self._db.execute("SELECT user_id, status FROM subscriptions WHERE ends < ?", (now,)).fetchall()
+        return [row["user_id"] for row in rows if row["status"] not in ended]
+
+    def reserve_period(self, user_id: str, starts: int, limit: int) -> bool:
+        """
+        Counts a Short of a paid month, but only if there is one left.
+
+        Args:
+            user_id (str): The ID of the user
+            starts (int): When the month started
+            limit (int): How many there are, at least 1
+
+        Returns:
+            is_reserved (bool): False if all are used up
+        """
+        return self._run(
+            "INSERT INTO periods VALUES (?, ?, 1) "
+            "ON CONFLICT (user_id, starts) DO UPDATE SET count = count + 1 WHERE count < ?",
+            user_id, starts, limit,
+        ).rowcount == 1
+
+    def release_period(self, user_id: str, starts: int) -> None:
+        """
+        Takes a Short of a paid month back.
+
+        Args:
+            user_id (str): The ID of the user
+            starts (int): When the month started
+
+        Returns:
+            None
+        """
+        self._run("UPDATE periods SET count = max(0, count - 1) WHERE user_id = ? AND starts = ?", user_id, starts)
+
+    def get_period_count(self, user_id: str, starts: int) -> int:
+        """
+        Gets how many Shorts a user made in a paid month.
+
+        Args:
+            user_id (str): The ID of the user
+            starts (int): When the month started
+
+        Returns:
+            count (int): The number
+        """
+        row = self._get_one("SELECT count FROM periods WHERE user_id = ? AND starts = ?", user_id, starts)
+        return row["count"] if row else 0
+
+    def get_note(self, name: str) -> str:
+        """
+        Gets something the server remembers.
+
+        Args:
+            name (str): The name
+
+        Returns:
+            value (str): The value, empty if there is none
+        """
+        row = self._get_one("SELECT value FROM notes WHERE name = ?", name)
+        return row["value"] if row else ""
+
+    def set_note(self, name: str, value: str) -> None:
+        """
+        Remembers something.
+
+        Args:
+            name (str): The name
+            value (str): The value, empty to forget it
+
+        Returns:
+            None
+        """
+        if value:
+            self._run("INSERT OR REPLACE INTO notes VALUES (?, ?)", name, value)
+        else:
+            self._run("DELETE FROM notes WHERE name = ?", name)
 
     def tidy(self) -> None:
         """

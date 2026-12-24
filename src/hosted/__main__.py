@@ -9,6 +9,7 @@ Runs and looks after the hosted version:
     python -m hosted delete EMAIL        deletes a user with all files
     python -m hosted test-storage        writes, reads and deletes a file in the storage
     python -m hosted test-mail EMAIL     sends an email
+    python -m hosted test-billing        asks Stripe for the price
 """
 
 import argparse
@@ -29,12 +30,14 @@ def _run_server(host: str, port: int) -> None:
     Returns:
         None
     """
+    from hosted.billing import StripeSettings
     from hosted.limits import load_limits
     from hosted.mail import Mailer
     from hosted.server import serve
     from hosted.storage import Storage
 
-    serve(load_limits(), Mailer.from_environment(), Storage.from_environment(), host, port)
+    serve(load_limits(), Mailer.from_environment(), Storage.from_environment(), StripeSettings.from_environment(),
+          host, port)
 
 
 def _check_health(port: int) -> None:
@@ -75,6 +78,7 @@ def _manage(command: str, email: str) -> None:
     Returns:
         None
     """
+    from hosted.billing import Billing, StripeSettings
     from hosted.limits import load_limits
     from hosted.storage import Storage
     from hosted.store import Store, StoreError, clean_email
@@ -82,11 +86,14 @@ def _manage(command: str, email: str) -> None:
 
     limits = load_limits()
     store = Store(os.path.join(limits.data_dir, "users.db"))
+    stripe = StripeSettings.from_environment()
+    billing = Billing(stripe, limits, store) if stripe else None
     if command == "users":
         for user in store.list_users():
             days = [datetime.fromtimestamp(user[name], timezone.utc).strftime("%Y-%m-%d") for name in ("created", "seen")]
             made = store.get_count(user["id"], "short")
-            print(f"{user['email']}  since {days[0]}  last login {days[1]}  Shorts today {made}"
+            pays = "  PAYS" if billing and billing.get_period(user["id"]) else ""
+            print(f"{user['email']}  since {days[0]}  last login {days[1]}  Shorts today {made}{pays}"
                   f"{'  BLOCKED' if user['is_blocked'] else ''}")
         print(f"{store.count_users()} users, {store.get_total('short')} Shorts today")
         return
@@ -96,9 +103,12 @@ def _manage(command: str, email: str) -> None:
         raise StoreError(f"Nobody has an account with {email}.")
     if command == "delete":
         # The files of a job that still runs are removed by the server, see Workspaces.tidy()
-        Workspaces(Server(limits, store, Storage.from_environment())).delete(user["id"])
+        Workspaces(Server(limits, store, Storage.from_environment(), billing)).delete(user["id"])
     else:
         store.set_blocked(user["id"], command == "block")
+        if command == "block" and billing:
+            # Nobody pays for something they cannot use
+            billing.end(user["id"])
     print("Done.")
 
 
@@ -138,6 +148,30 @@ def _test_storage() -> None:
     print("The storage works.")
 
 
+def _test_billing() -> None:
+    """
+    Asks Stripe for the price.
+
+    Returns:
+        None
+    """
+    import tempfile
+
+    from hosted.billing import Billing, BillingError, StripeSettings
+    from hosted.limits import load_limits
+    from hosted.store import Store
+
+    stripe = StripeSettings.from_environment()
+    if stripe is None:
+        raise BillingError("There are no settings for Stripe. Everything is free.")
+    with tempfile.TemporaryDirectory() as folder:
+        store = Store(os.path.join(folder, "users.db"))
+        price = Billing(stripe, load_limits(), store).load_price()
+        store.close()
+    mode = "test" if "_test_" in stripe.secret_key else "LIVE"
+    print(f"Stripe works in {mode} mode: {price['text']} per {price['interval']} for {price['shorts']} Shorts.")
+
+
 def _test_mail(email: str) -> None:
     """
     Sends an email like the server does.
@@ -175,6 +209,7 @@ def main() -> int:
     health.add_argument("--port", type=int, default=8765)
     commands.add_parser("users", help="list the users")
     commands.add_parser("test-storage", help="write, read and delete a file in the storage")
+    commands.add_parser("test-billing", help="ask Stripe for the price")
     commands.add_parser("test-mail", help="send an email").add_argument("email")
     for name in ("block", "unblock", "delete"):
         commands.add_parser(name, help=f"{name} a user").add_argument("email")
@@ -187,6 +222,8 @@ def main() -> int:
             _check_health(options.port)
         elif options.command == "test-storage":
             _test_storage()
+        elif options.command == "test-billing":
+            _test_billing()
         elif options.command == "test-mail":
             _test_mail(options.email)
         else:

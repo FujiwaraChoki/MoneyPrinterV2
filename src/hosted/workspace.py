@@ -23,6 +23,7 @@ import drafts
 
 from cache import get_accounts
 from config import DEFAULTS, use_data_dir
+from hosted.billing import Billing, BillingError
 from hosted.limits import Limits
 from hosted.rates import RateLimiter
 from hosted.render import Slots, WorkError, WorkTimeout, run_worker
@@ -139,7 +140,9 @@ class DeleteAccountBody(BaseModel):
 class Server:
     """What all dashboards share."""
 
-    def __init__(self, limits: Limits, store: Store, storage: Storage | None = None) -> None:
+    def __init__(
+        self, limits: Limits, store: Store, storage: Storage | None = None, billing: Billing | None = None
+    ) -> None:
         """
         Constructor for Server Class.
 
@@ -147,6 +150,7 @@ class Server:
             limits (Limits): The settings of the server
             store (Store): The users
             storage (Storage | None): Where finished videos are kept, None for the disk
+            billing (Billing | None): Sells subscriptions, None if everything is free
 
         Returns:
             None
@@ -154,6 +158,7 @@ class Server:
         self.limits = limits
         self.store = store
         self.storage = storage
+        self.billing = billing
         self.rates = RateLimiter()
         self.prepares = Slots(limits.prepare_slots)
         self.renders = Slots(limits.render_slots)
@@ -273,6 +278,7 @@ class HostedDashboard(Dashboard):
             "shorts_kept": limits.shorts_kept,
             "days_kept": limits.days_kept,
             "posts_per_day": limits.posts_per_day,
+            "plan": self.server.billing.describe(self.user_id) if self.server.billing else None,
         }
 
     def describe_session(self) -> dict:
@@ -285,8 +291,29 @@ class HostedDashboard(Dashboard):
         if sum(len(get_accounts(platform)) for platform in accounts.PLATFORMS) >= maximum:
             raise HTTPException(429, f"You can have up to {maximum} accounts here.")
 
+    def _get_paid_month(self) -> int:
+        """
+        Gets the month that is paid.
+
+        Returns:
+            starts (int): When it started, 0 if everything is free
+
+        Raises:
+            WorkError: If the user has to subscribe first
+        """
+        if self.server.billing is None:
+            return 0
+        period = self.server.billing.get_period(self.user_id)
+        if period is None:
+            raise WorkError("You need a subscription to make Shorts. Subscribe under Settings.")
+        return period["starts"]
+
     def check_new_short(self) -> None:
         limits, store = self.server.limits, self.server.store
+        try:
+            month = self._get_paid_month()
+        except WorkError as err:
+            raise HTTPException(402, str(err)) from err
         active = sum(
             job["kind"] == "create_short" and job["status"] in ACTIVE_STATUSES
             for job in self.jobs.snapshot()
@@ -295,6 +322,10 @@ class HostedDashboard(Dashboard):
             raise HTTPException(429, "You already have Shorts in the queue. Wait until one is finished.")
         if len(drafts.list_drafts()) + active >= limits.shorts_kept:
             raise HTTPException(429, f"There is room for {limits.shorts_kept} Shorts. Download and delete some first.")
+        if month and (store.get_period_count(self.user_id, month) + active - self._is_counted
+                      >= limits.shorts_per_month):
+            raise HTTPException(429, f"You made all {limits.shorts_per_month} Shorts of this month. "
+                                     "Under Settings you see when the next one starts.")
         if store.get_count(self.user_id, "short") + active - self._is_counted >= limits.shorts_per_day:
             raise HTTPException(429, f"You can make {limits.shorts_per_day} Shorts per day here. "
                                      "The day starts again at midnight UTC.")
@@ -353,11 +384,20 @@ class HostedDashboard(Dashboard):
             # Some time has passed since check_new_short()
             if problem := self._find_missing_room():
                 raise WorkError(problem)
+            month = self._get_paid_month()
             if not store.reserve(self.user_id, "attempt", limits.shorts_per_day * ATTEMPTS_PER_SHORT, sys.maxsize):
                 raise WorkError("Too many tries failed today. Try again tomorrow.")
             if not store.reserve(self.user_id, "short", limits.shorts_per_day, limits.total_shorts_per_day):
                 raise WorkError("The Shorts of today are used up. The day starts again at midnight UTC.")
+            if month and not store.reserve_period(self.user_id, month, limits.shorts_per_month):
+                store.count(self.user_id, "short", -1)
+                raise WorkError("The Shorts of this month are used up.")
             self._is_counted = True
+
+            def give_back() -> None:
+                store.count(self.user_id, "short", -1)
+                if month:
+                    store.release_period(self.user_id, month)
 
             def on_ready() -> int:
                 # The slower services of others must not keep the processor waiting
@@ -378,12 +418,12 @@ class HostedDashboard(Dashboard):
                 # Has used the server longer than a finished Short
                 raise
             except Exception:
-                store.count(self.user_id, "short", -1)
+                give_back()
                 raise
             except BaseException:
                 # Cancelled. That is free as long as only texts and images were made.
                 if not is_rendering:
-                    store.count(self.user_id, "short", -1)
+                    give_back()
                 raise
             finally:
                 self._is_counted = False
@@ -488,6 +528,8 @@ def describe_server(server: Server) -> dict:
         "source_url": limits.source_url,
         "shorts_per_day": limits.shorts_per_day,
         "days_kept": limits.days_kept,
+        # None if everything is free
+        "price": server.billing.describe_price() if server.billing else None,
         # Who else has the videos, without the part that names the account
         "video_host": ".".join((urlsplit(server.media_origin).hostname or "").split(".")[-2:]),
     }
@@ -505,6 +547,11 @@ def _add_user_routes(app: FastAPI, dashboard: HostedDashboard) -> None:
         None
     """
 
+    def refuse(err: BillingError) -> HTTPException:
+        print(f"Stripe: {err}", file=sys.stderr)
+        return HTTPException(502, "The payment service did not answer as expected. Nothing was changed. "
+                                  "Please try again in a minute.")
+
     @app.get("/api/usage")
     def get_usage() -> dict:
         return dashboard.describe_usage()
@@ -518,8 +565,46 @@ def _add_user_routes(app: FastAPI, dashboard: HostedDashboard) -> None:
             dashboard.server.store.check_login(user["email"] if user else "", body.password)
         except StoreError as err:
             raise HTTPException(403, "That password is not correct.") from err
-        dashboard.on_delete(dashboard.user_id)
+        try:
+            dashboard.on_delete(dashboard.user_id)
+        except BillingError as err:
+            raise refuse(err) from err
         return {}
+
+    billing = dashboard.server.billing
+    if billing is None:
+        return
+
+    def limit() -> None:
+        if not dashboard.server.rates.allow(f"billing {dashboard.user_id}", 30, 3600):
+            raise HTTPException(429, "Too many tries. Try again in an hour.")
+
+    @app.post("/api/billing/checkout")
+    def subscribe() -> dict:
+        limit()
+        try:
+            return {"url": billing.start_checkout(dashboard.user_id)}
+        except BillingError as err:
+            raise refuse(err) from err
+
+    @app.post("/api/billing/portal")
+    def manage() -> dict:
+        limit()
+        try:
+            return {"url": billing.open_portal(dashboard.user_id)}
+        except BillingError as err:
+            raise refuse(err) from err
+
+    @app.post("/api/billing/refresh")
+    def refresh() -> dict:
+        # Somebody comes back from Stripe, maybe before the event does
+        limit()
+        try:
+            billing.confirm(dashboard.user_id)
+            billing.refresh(dashboard.user_id)
+        except BillingError as err:
+            raise refuse(err) from err
+        return dashboard.describe_usage()
 
 
 class Workspaces:
@@ -611,14 +696,20 @@ class Workspaces:
 
     def delete(self, user_id: str) -> None:
         """
-        Deletes a user with all files.
+        Deletes a user with all files, and ends the subscription.
 
         Args:
             user_id (str): The ID
 
         Returns:
             None
+
+        Raises:
+            BillingError: If the subscription could not be ended. Then nothing is deleted.
         """
+        if self.server.billing:
+            # First, nobody may pay for an account that is gone
+            self.server.billing.end(user_id)
         # Without a session, no request can open the dashboard again
         self.server.store.delete_user(user_id)
         self.close(user_id, timeout=20)
@@ -662,6 +753,8 @@ class Workspaces:
             except (OSError, ValueError, drafts.DraftError) as err:
                 print(f"Could not tidy up {user_id}: {err}", file=sys.stderr)
         self._delete_lost_videos()
+        if self.server.billing:
+            self.server.billing.tidy()
         self.server.store.tidy()
         self.server.measure()
 

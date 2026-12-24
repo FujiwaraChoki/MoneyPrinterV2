@@ -99,6 +99,26 @@ For Cloudflare R2, create a private bucket and an API token with **Object Read &
 
 `sudo docker exec moneyprinter python -m hosted test-storage` checks all of it. If the bucket cannot be reached, videos stay on the disk and the server tries again every ten minutes. **Use a bucket for only one server**: videos under `shorts/` that belong to no Short of this server are deleted.
 
+## Subscriptions
+
+Without more settings, everything is free. With Stripe, people need a subscription to make Shorts. The account itself, posts for X and Shorts that are finished already need none.
+
+1. Create a product with a monthly price.
+2. Create a restricted key with **Write** for Checkout Sessions, Subscriptions and Customer portal, and **Read** for Prices, Products and Customers.
+3. Create a webhook for `https://mp.example.com/api/billing/events` with the events `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated` and `customer.subscription.deleted`.
+
+| Variable | Description |
+| --- | --- |
+| `MPV2_STRIPE_PRICE` | The ID of the price, `price_...`. The pages show what it costs. |
+| `MPV2_STRIPE_SECRET_KEY` | The restricted key, `rk_...`. |
+| `MPV2_STRIPE_WEBHOOK_SECRET` | The signing secret of the webhook, `whsec_...`. |
+| `MPV2_STRIPE_TAX` | `1` if Stripe Tax is set up and should calculate taxes. |
+| `MPV2_SHORTS_PER_MONTH` | `60`. Per paid month, the limit per day stays as well. |
+
+`sudo docker exec moneyprinter python -m hosted test-billing` asks Stripe for the price.
+
+People pay, change their card and cancel on pages of Stripe. The server never trusts an event, it only asks Stripe again. It also ignores everything it did not create itself, so the Stripe account may sell other products. Deleting or blocking a user ends the subscription right away, without a refund. If Stripe cannot be reached, the account is not deleted.
+
 ## The first page
 
 Visitors see `src/hosted/landing/index.html` at `/`, people who are logged in see the app. The app is always at `/app`.

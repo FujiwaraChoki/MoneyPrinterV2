@@ -59,7 +59,7 @@ h2 { font-size: clamp(46px, 6.2vw, 128px); }
 .step { min-height: 175vh; padding: 0 var(--gutter); }
 .step .copy { position: sticky; top: 0; display: grid; align-content: center; justify-items: start; gap: 26px; width: min(36.5vw, 740px); min-height: 100vh; min-height: 100svh; }
 .step.hero { min-height: 150vh; }
-.step .copy > p { max-width: 27em; font-size: clamp(18px, 1.35vw, 25px); line-height: 1.42; }
+.step .copy > p { max-width: min(27em, 32.5vw); font-size: clamp(18px, 1.35vw, 25px); line-height: 1.42; }
 .step .copy > .small, .small { font-size: 15px; line-height: 1.5; }
 
 .topic { display: flex; width: min(100%, 580px); padding: 7px; border-radius: 99px; background: #fff; box-shadow: 0 0 0 2.5px var(--ink); }

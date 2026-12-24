@@ -6,12 +6,14 @@ import pytest
 import uvicorn
 
 from test_hosted import PASSWORD, Inbox, finish  # noqa: F401
+from test_hosted_billing import shop  # noqa: F401
 from test_web_browser import Page, firefox  # noqa: F401
 from test_web_support import write_thumbnail
 
 import drafts
 import web.server
 
+from hosted.billing import StripeSettings
 from hosted.limits import Limits
 from hosted.server import HostedApp
 
@@ -141,3 +143,30 @@ def test_old_links_still_open_the_app(site):
     site.firefox.get(f"{site.url}/#/about")
     site.wait_for("h1", "What is stored")
     assert "/app#/about" in site.firefox.current_url
+
+
+def test_subscribing(shop, monkeypatch, request):  # noqa: F811
+    original = HostedApp.__init__
+    stripe = StripeSettings("price_1", "sk_test_1", "whsec_test")
+    monkeypatch.setattr(HostedApp, "__init__", lambda self, limits, mailer: original(self, limits, mailer, None, stripe))
+    site = request.getfixturevalue("site")
+    site.app.workspaces.tidy()
+    # Stripe sends people back right away
+    shop.checkout_url = f"{site.url}/app#/plan/paid"
+
+    site.open("signup")
+    assert "$29 a month for 60 Shorts" in site.wait_for("main", "The account is free").text
+    site.field("Email address").send_keys("ann@example.com")
+    site.click("Sign up", "button")
+    site.wait_for("h1", "Check your inbox")
+    site.firefox.get(next(word for word in site.inbox.mails[-1][2].split() if word.startswith(site.url)))
+    site.field("Password").send_keys(PASSWORD)
+    site.click("Save and continue")
+    site.click("See what you get", "a")
+    site.wait_for("h1", "$29 a month for 60 Shorts")
+    site.click("Subscribe", "button")
+    site.wait_for("h1", "First, add a YouTube account")
+
+    site.open("plan")
+    site.wait_for("p", "0 of 60 Shorts made this month. It renews on")
+    site.wait_for("button", "Card, invoices and cancelling")

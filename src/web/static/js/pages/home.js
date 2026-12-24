@@ -4,7 +4,7 @@ import { activeJobs, api, onFinished, onJobs, state } from "../api.js";
 import { chatgptPanel, loadChatGPT } from "../chatgpt.js";
 import { fill, h, icon, link, update } from "../dom.js";
 import { PLATFORMS, plural, until, when } from "../format.js";
-import { firstKeys } from "../hosted.js";
+import { firstKeys, priceText } from "../hosted.js";
 import { cancelButton, describeJob, jobKind, jobProgress } from "../jobs.js";
 
 const FILTERS = [
@@ -58,6 +58,7 @@ function firstSteps(accounts, chatgpt, settings, signal, onChange) {
     h("span", { class: "step-mark" }, isDone && icon("check")),
     h("div", {}, h("h3", {}, title), h("p", {}, text), !isDone && action));
 
+  const { price, usage } = state.hosted || {};
   return h("section", { class: "first-steps" },
     h("h1", {}, "Make your first Short"),
     h("p", { class: "lead" }, "MoneyPrinter writes, illustrates and narrates vertical videos. Nothing goes online before you have watched it."),
@@ -70,6 +71,8 @@ function firstSteps(accounts, chatgpt, settings, signal, onChange) {
         h("div", { class: "actions" }, link("Open settings", "#/settings")))],
       step(hasAccount, "Add a YouTube account", `It says what your channel is about. ${state.hosted ? "MoneyPrinter does not log in to it." : "The Firefox profile to publish with can wait."}`,
         h("div", { class: "actions" }, link("Add an account", "#/accounts"))),
+      price && step(usage.plan.is_active, "Subscribe", `${priceText(price)}. Cancel anytime.`,
+        h("div", { class: "actions" }, link("See what you get", "#/plan"))),
       step(false, "Write a topic", "Or let it pick one. A few minutes later, the Short waits here for your review.",
         h("div", { class: "actions" }, link("New Short", "#/new", hasAccount ? "primary" : "plain")))));
 }
