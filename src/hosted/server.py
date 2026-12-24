@@ -16,7 +16,7 @@ import traceback
 import uvicorn
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -30,6 +30,11 @@ from web.server import STATIC_DIR, _add_error_handlers
 
 # These work without a login, also for somebody who is logged in
 PUBLIC_PATHS = ("/api/login", "/api/link", "/api/password", "/api/health")
+
+# What visitors see first, and what users see
+LANDING_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "landing")
+LANDING_PAGE = os.path.join(LANDING_DIR, "index.html")
+APP_PAGE = os.path.join(STATIC_DIR, "index.html")
 
 TIDY_SECONDS = 10 * 60
 STOP_SECONDS = 20
@@ -160,7 +165,7 @@ def _add_public_routes(
         if not rates.allow("link to a user" if user else "link to somebody new", limits.emails_per_day, DAY):
             raise HTTPException(503, "No more emails can be sent today. Please try again tomorrow.")
 
-        url = f"{limits.public_url}/#/password/{store.create_link(recipient)}"
+        url = f"{limits.public_url}/app#/password/{store.create_link(recipient)}"
         try:
             mailer.send(recipient, *write_link_mail(url, is_new=user is None))
         except MailError as err:
@@ -217,7 +222,35 @@ class HostedApp:
         self._public.add_middleware(Guard, access=self._access, max_body_bytes=MAX_BODY_BYTES)
         _add_error_handlers(self._public)
         _add_public_routes(self._public, limits, self.store, mailer, self.workspaces.server.rates)
+        self._add_pages(limits)
+        self._public.mount("/landing", StaticFiles(directory=LANDING_DIR), name="landing")
         self._public.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+
+    def _add_pages(self, limits: Limits) -> None:
+        """
+        Adds the page for visitors and the one for users.
+
+        Args:
+            limits (Limits): The settings of the server
+
+        Returns:
+            None
+        """
+
+        with open(LANDING_PAGE, encoding="utf-8") as file:
+            # Other websites that show a link need the whole address of the picture
+            landing = file.read().replace('content="/landing/', f'content="{limits.public_url}/landing/')
+
+        @self._public.api_route("/", methods=["GET", "HEAD"])
+        async def show_start(request: Request) -> Response:
+            headers = {"Cache-Control": "no-cache", "Vary": "Cookie"}
+            if self.store.get_session_user(self._read_session(request.scope)) is None:
+                return HTMLResponse(landing, headers=headers)
+            return FileResponse(APP_PAGE, headers=headers)
+
+        @self._public.api_route("/app", methods=["GET", "HEAD"])
+        async def show_app() -> FileResponse:
+            return FileResponse(APP_PAGE, headers={"Cache-Control": "no-cache"})
 
     async def __call__(self, scope, receive, send) -> None:
         """

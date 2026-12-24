@@ -45,7 +45,7 @@ class Inbox:
         self.mails.append((recipient, subject, text))
 
     def token(self):
-        return re.search(rf"{re.escape(URL)}/#/password/(\S+)", self.mails[-1][2])[1]
+        return re.search(rf"{re.escape(URL)}/app#/password/(\S+)", self.mails[-1][2])[1]
 
 
 class Visitor:
@@ -365,6 +365,23 @@ def test_nothing_is_shown_without_a_login(app):
         assert (response.status_code, response.json()["code"]) == (401, "login")
     assert visitor.post("/api/jobs/short").status_code == 401
     assert not visitor.get("/api/session").json()["token"]
+
+
+def test_visitors_see_the_first_page_and_users_the_app(app, join):
+    visitor, user = Visitor(app), join(app)
+    first = visitor.get("/")
+    assert "Print a Short" in first.text and "Print a Short" not in user.get("/").text
+    # Browsers must not show the one to somebody who should see the other
+    assert first.headers["cache-control"] == "no-cache" and "cookie" in first.headers["vary"].lower()
+    assert visitor.get("/app").text == user.get("/").text == user.get("/app").text
+    # Everything the page names exists
+    names = set(re.findall(r'(?:src|href|poster)="((?:landing/|icon)[^"]+)"', first.text))
+    names |= {name.removeprefix(f"{URL}/") for name in re.findall(r'og:image" content="([^"]+)"', first.text)}
+    assert len(names) > 10
+    for name in names:
+        assert visitor.get(f"/{name}").status_code == 200, name
+    assert visitor.get("/landing/../server.py").status_code == 404
+    assert visitor.get("/landing/%2e%2e/server.py").status_code == 404
 
 
 def test_other_websites_cannot_send_requests(app, join):

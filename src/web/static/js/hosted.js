@@ -6,11 +6,31 @@ import { THEMES, getTheme, plural, setTheme } from "./format.js";
 
 const MIN_PASSWORD_LENGTH = 10;
 
+// The topic somebody typed on the first page, see src/hosted/landing/js/main.js. It waits in
+// the browser until they have an account.
+const TOPIC_KEY = "mpv2-topic";
+
+export function getWaitingTopic() {
+  try {
+    return (localStorage.getItem(TOPIC_KEY) || "").slice(0, 200);
+  } catch {
+    return "";
+  }
+}
+
+export function forgetWaitingTopic() {
+  try {
+    localStorage.removeItem(TOPIC_KEY);
+  } catch {
+    // Then there was none
+  }
+}
+
 /** These pages have no navigation around them, and work with and without a login. */
 export const isOutside = (hash) => /^#\/(?:login|signup|about|password\/.*)$/.test(hash);
 
 const frame = (...children) => h("main", { id: "main", class: "outside", tabindex: "-1" },
-  h("a", { class: "brand", href: "#/home" }, h("img", { src: "icon.svg", alt: "", width: 28, height: 28 }), h("span", {}, "MoneyPrinter")),
+  h("a", { class: "brand", href: "/" }, h("img", { src: "icon.svg", alt: "", width: 28, height: 28 }), h("span", {}, "MoneyPrinter")),
   h("div", { class: "outside-body" }, children),
   h("footer", {},
     h("a", { href: "#/about" }, "What is stored"),
@@ -48,9 +68,11 @@ function linkSent(email) {
 function signUp(show) {
   const email = emailInput();
   const { shorts_per_day: perDay } = state.hosted;
+  const topic = getWaitingTopic();
   return [
     h("h1", {}, "Turn a topic into a Short"),
-    h("p", { class: "lead" }, "MoneyPrinter writes the script, finds the pictures, reads it out loud and adds captions. You get a vertical video to download."),
+    topic ? h("p", { class: "lead" }, "“", h("strong", {}, topic), "” is ready to print. It waits for you in your new account.")
+      : h("p", { class: "lead" }, "MoneyPrinter writes the script, finds the pictures, reads it out loud and adds captions. You get a vertical video to download."),
     form("Sign up", field("Email address", email), async () => {
       await publicRequest("/api/link", { email: email.value });
       show(linkSent(email.value));
@@ -106,7 +128,7 @@ function about() {
     part("The rules", "You are responsible for what you make and publish. Do not use this for spam, or to deceive or harm anybody. Accounts that do are blocked."),
     part("Leaving", "Under Settings, you can delete your account with everything in it. That happens right away."),
     contact && h("p", {}, "Questions? Write to ", h("a", { class: "text-link", href: `mailto:${contact}` }, contact), "."),
-    h("p", {}, link("Back", "#/home")),
+    h("p", {}, link("Back", "/")),
   ];
 }
 

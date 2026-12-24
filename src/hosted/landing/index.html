@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>MoneyPrinter: type a topic, print a Short</title>
+  <meta name="description" content="MoneyPrinter writes the script, finds the pictures, reads it out loud and adds captions. You download a finished vertical video.">
+  <meta name="theme-color" content="#ffc61a">
+  <meta property="og:title" content="Type a topic. Print a Short.">
+  <meta property="og:description" content="MoneyPrinter writes the script, finds the pictures, reads it out loud and adds captions.">
+  <meta property="og:image" content="/landing/media/share.jpg">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <script src="landing/js/first.js"></script>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preload" href="landing/fonts/instrument.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="landing/landing.css">
+  <script type="module" src="landing/js/main.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="stage" aria-hidden="true"><canvas id="press"></canvas></div>
+
+  <header>
+    <a class="brand" href="/"><img src="icon.svg" alt="" width="30" height="30">MoneyPrinter</a>
+    <nav aria-label="Main">
+      <a class="wide" data-source href="https://github.com/FujiwaraChoki/MoneyPrinterV2">Source code</a>
+      <a href="app#/login">Log in</a>
+      <a class="pill" href="app#/signup">Sign up</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="step hero" data-ground="#ffc61a">
+      <div class="copy">
+        <h1>Type a topic. Print a Short.</h1>
+        <p>MoneyPrinter writes the script, finds the pictures, reads it out loud and adds captions. You download a finished vertical video.</p>
+        <form class="topic" action="app#/signup">
+          <label for="topic">Topic</label>
+          <input id="topic" name="topic" type="text" maxlength="90" autocomplete="off" placeholder="Why honey never spoils" enterkeyhint="go">
+          <button type="submit">Print it</button>
+        </form>
+        <p class="small">Free, up to <span data-limit="shorts_per_day">3</span> Shorts a day. You bring your own keys for texts and pictures. Free ones are enough.</p>
+      </div>
+    </section>
+
+    <section class="step" data-ground="#ff8a66">
+      <div class="copy">
+        <h2>First it writes the words</h2>
+        <p>Your topic becomes a script of about 20 seconds, with one sentence for each scene. No topic today? It thinks of one that fits your channel.</p>
+      </div>
+    </section>
+
+    <section class="step" data-ground="#8fd0ff">
+      <div class="copy">
+        <h2>Every scene gets a picture</h2>
+        <p>Gemini or OpenAI draw it, or Pexels has a photo of it. You decide which.</p>
+      </div>
+    </section>
+
+    <section class="step" data-ground="#ffb0cf">
+      <div class="copy">
+        <h2>Then it finds its voice</h2>
+        <p>The script is read out loud, in many languages. The woven band is the voice of this very Short.</p>
+        <button class="listen" type="button" aria-pressed="false"><span class="play" aria-hidden="true"></span><span class="listen-label">Listen to it</span></button>
+        <p class="spoken" aria-hidden="true"></p>
+      </div>
+    </section>
+
+    <section class="step" data-ground="#c3b2ff">
+      <div class="copy">
+        <h2>Captions land on the word</h2>
+        <p>Each word lights up in the moment it is said. There are three looks, or none if you like it quiet.</p>
+      </div>
+    </section>
+
+    <section class="step" data-ground="#6fe0b7">
+      <div class="copy">
+        <h2>And the ink starts to move</h2>
+        <p>The camera glides over the pictures, voice and captions are mixed in, and out comes a video with 1080 × 1920 pixels.</p>
+      </div>
+    </section>
+
+    <section class="gallery" data-ground="#141416">
+      <h2>Fresh from the press</h2>
+      <div class="shorts">
+        <figure><div class="screen"><video src="landing/media/snow.mp4" poster="landing/media/snow-poster.webp" preload="none" playsinline width="720" height="1280" aria-label="Why every snowflake has six sides"></video><button type="button" aria-label="Play: Why every snowflake has six sides"><span class="play"></span></button></div><figcaption>Why every snowflake has six sides</figcaption></figure>
+        <figure><div class="screen"><video src="landing/media/honey.mp4" poster="landing/media/honey-poster.webp" preload="none" playsinline width="720" height="1280" aria-label="Why honey never spoils"></video><button type="button" aria-label="Play: Why honey never spoils"><span class="play"></span></button></div><figcaption>Why honey never spoils</figcaption></figure>
+        <figure><div class="screen"><video src="landing/media/hole.mp4" poster="landing/media/hole-poster.webp" preload="none" playsinline width="720" height="1280" aria-label="Falling into a black hole"></video><button type="button" aria-label="Play: Falling into a black hole"><span class="play"></span></button></div><figcaption>Falling into a black hole</figcaption></figure>
+      </div>
+      <p class="small">MoneyPrinter made the voices, the captions and the videos. Their scripts and pictures were made for this page.</p>
+    </section>
+
+    <section class="facts">
+      <h2>The small print, in large print</h2>
+      <dl>
+        <div><dt>What does it cost?</dt><dd>Nothing here. Texts and pictures come from services you connect with your own keys. Groq and Pexels give you keys for free.</dd></div>
+        <div><dt>What do I get?</dt><dd>A vertical video with a title and a description. You download it and upload it wherever you like. Nothing is ever posted for you.</dd></div>
+        <div><dt>What do you keep?</dt><dd>Shorts are deleted after <span data-limit="days_kept">7</span> days. Your keys are saved without encryption, so use ones with a spending limit. <a href="app#/about">What is stored</a></dd></div>
+        <div><dt>Can I run it myself?</dt><dd>Yes, it is open source. On your own computer it also uploads to YouTube, works on a schedule and writes with your ChatGPT plan. <a data-source href="https://github.com/FujiwaraChoki/MoneyPrinterV2">Get the code</a></dd></div>
+      </dl>
+    </section>
+
+    <section class="last" data-ground="#ffc61a">
+      <div class="copy">
+        <h2>What should it print next?</h2>
+        <form class="topic" action="app#/signup">
+          <label for="topic-again">Topic</label>
+          <input id="topic-again" name="topic" type="text" maxlength="90" autocomplete="off" placeholder="Why cats purr" enterkeyhint="go">
+          <button type="submit">Print it</button>
+        </form>
+      </div>
+      <footer>
+        <a href="app#/about">What is stored</a>
+        <a data-source href="https://github.com/FujiwaraChoki/MoneyPrinterV2">Source code</a>
+        <a data-contact hidden href="/">Contact</a>
+      </footer>
+    </section>
+  </main>
+</body>
+</html>

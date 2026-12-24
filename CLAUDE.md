@@ -94,6 +94,7 @@ It can publish and it stores API keys. Every request must name this computer in 
 - Every user has a folder like a local installation. All paths go through `config.get_data_dir()`, which `use_data_dir()` sets per request. In the hosted version it raises an error without a user, so that nothing is ever read from the wrong folder. Never build a path from `ROOT_DIR` for something that belongs to a user, and start threads with the current context
 - `config.is_hosted()` turns off everything that reaches into the server: Firefox, publishing, schedules, own server addresses, Ollama, API keys from the environment. New settings do not appear there until they are in `HOSTED_KEYS`
 - Strangers use it. Check a limit and use it up in one step (`Store.reserve()`, `Dashboard.adding`), never let the service of one user hold a thread or the render slot, and limit everything that works without a login
+- `landing/` is the page for visitors at `/`, the app is at `/app`. `js/press.js` is the scene, `js/ink.js` the shader that draws a note, `js/path.js` the way of the paper around the cylinders, `js/main.js` connects scrolling and typing with it. The same policy applies: no inline scripts or styles, no other servers. Check it at 1600 and 390 pixels, without WebGL and with reduced motion
 - ChatGPT plans are not available there. OpenAI only allows them in apps that run on the computer of the user
 
 ## Adding a setting

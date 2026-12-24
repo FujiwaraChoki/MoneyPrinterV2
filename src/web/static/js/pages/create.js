@@ -4,7 +4,7 @@ import { api, onFinished, onJobs, state } from "../api.js";
 import { loadChatGPT, planNote, usageButton } from "../chatgpt.js";
 import { busy, button, choices, field, fill, h, link, update } from "../dom.js";
 import { duration } from "../format.js";
-import { usageText } from "../hosted.js";
+import { forgetWaitingTopic, getWaitingTopic, usageText } from "../hosted.js";
 import { cancelButton, describeJob, jobProgress, stageList } from "../jobs.js";
 
 // What the server calls a Short without a topic, see src/web/server.py
@@ -64,9 +64,10 @@ export async function renderCreate(root, { signal }) {
     onchange: () => { remembered.accountId = select.value; showAccount(); },
   }, accounts.map((account) => h("option", { value: account.id }, account.nickname)));
   const about = h("span", {});
+  if (state.hosted && !remembered.topic) remembered.topic = getWaitingTopic();
   const topic = h("textarea", {
     rows: 3, maxlength: 2000, value: remembered.topic, placeholder: "Why honey never spoils",
-    oninput: () => { remembered.topic = topic.value; problem.textContent = ""; },
+    oninput: () => { remembered.topic = topic.value; problem.textContent = ""; forgetWaitingTopic(); },
   });
   const topicField = field("Topic", topic, { isLabelHidden: true });
   const surprise = h("p", { class: "composer-surprise" });
@@ -102,6 +103,7 @@ export async function renderCreate(root, { signal }) {
         });
         topic.value = "";
         remembered.topic = "";
+        forgetWaitingTopic();
         if (window.innerWidth < 900) stage.scrollIntoView({ block: "start" });
       });
     },

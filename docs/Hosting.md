@@ -73,6 +73,12 @@ Set them in `moneyprinter.env`, then run the last command again.
 
 `compose.yaml` also limits the container to 4 cores and 6 GB of memory.
 
+## The first page
+
+Visitors see `src/hosted/landing/index.html` at `/`, people who are logged in see the app. The app is always at `/app`.
+
+The page draws a printing press with WebGL. It shows the topic a visitor types, takes the limits from your settings, and hands the topic over to the new account. Without WebGL there is a picture of the press instead, and nothing moves for people who turned animations off. All of it comes from your server: [three.js](https://threejs.org) (MIT), the font Instrument Sans (OFL), and three Shorts that MoneyPrinter rendered.
+
 ## Looking after it
 
 ```bash

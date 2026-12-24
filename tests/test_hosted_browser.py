@@ -46,13 +46,17 @@ def site(tmp_path, monkeypatch, firefox, finish):  # noqa: F811
 def test_from_signing_up_to_leaving(site):
     site.firefox.get("about:blank")
     site.firefox.get(site.url)
+    site.wait_for("h1", "Type a topic. Print a Short.")
+    site.field("Topic").send_keys("Why cats purr")
+    site.click("Print it", "button")
     site.wait_for("h1", "Turn a topic into a Short")
+    assert "Why cats purr" in site.find("main")[0].text
     site.field("Email address").send_keys("ann@example.com")
     site.click("Sign up", "button")
     site.wait_for("h1", "Check your inbox")
 
     link = next(word for word in site.inbox.mails[-1][2].split() if word.startswith(site.url))
-    site.open(link.split("#/")[1])
+    site.firefox.get(link)
     site.field("Password").send_keys(PASSWORD)
     site.click("Save and continue")
     site.wait_for("h1", "Make your first Short")
@@ -80,7 +84,10 @@ def test_from_signing_up_to_leaving(site):
     site.wait_for("h3", "Cats daily")
 
     site.open("new")
-    site.firefox.find_element("css selector", ".composer textarea").send_keys("Why cats sleep")
+    topic = site.wait_for(".composer textarea")
+    assert topic.get_attribute("value") == "Why cats purr"
+    topic.clear()
+    topic.send_keys("Why cats sleep")
     site.click("", ".composer .button-primary")
     site.wait_for(".result-title", "Why cats sleep")
     site.click("Review the Short")
@@ -108,4 +115,29 @@ def test_logging_in_with_a_wrong_password(site):
     site.click("What is stored")
     site.wait_for("h1", "What is stored")
     site.click("Back")
-    site.wait_for("h1", "Log in")
+    site.wait_for("h1", "Type a topic. Print a Short.")
+
+
+def test_the_first_page_fits_and_runs_without_errors(site):
+    site.firefox.set_window_size(1400, 900)
+    site.firefox.get("about:blank")
+    site.firefox.get(site.url)
+    run = site.firefox.execute_script
+    run("window.violations = []; document.addEventListener('securitypolicyviolation',"
+        " (event) => window.violations.push(event.violatedDirective + event.blockedURI));")
+    # With WebGL the press starts, without it the page stays as it is
+    site.wait(lambda: run("return /is-(printing|flat)/.test(document.documentElement.className)"))
+    for part in range(0, 15):
+        run("scrollTo(0, arguments[0] * innerHeight)", part)
+        assert run("return document.documentElement.scrollWidth <= innerWidth")
+    site.wait_for(".facts dt", "What does it cost?")
+    assert run("return [...document.images].every((image) => image.naturalWidth > 0)")
+    # What the operator allows, not what is written in the page
+    assert run("return document.querySelector('[data-contact]').href") == "mailto:hi@example.com"
+
+
+def test_old_links_still_open_the_app(site):
+    site.firefox.get("about:blank")
+    site.firefox.get(f"{site.url}/#/about")
+    site.wait_for("h1", "What is stored")
+    assert "/app#/about" in site.firefox.current_url
