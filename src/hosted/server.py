@@ -10,6 +10,7 @@ import ctypes
 import ipaddress
 import json
 import os
+import re
 import sys
 import threading
 import traceback
@@ -22,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 
+from config import get_included_services
 from hosted.billing import MAX_EVENT_BYTES, Billing, BillingError, StripeSettings
 from hosted.limits import Limits
 from hosted.mail import Mailer, MailError, write_link_mail
@@ -70,33 +72,33 @@ class PasswordBody(BaseModel):
     password: str = Field(max_length=1000)
 
 
-def describe_cost(price: dict | None, shorts_per_day: int) -> tuple[str, str]:
+def describe_cost(price: dict | None, shorts_per_day: int, is_included: bool = False) -> tuple[str, str]:
     """
     Writes what the first page says about the price.
 
     Args:
         price (dict | None): See Billing.describe_price(), None if everything is free
         shorts_per_day (int): The limit per user
+        is_included (bool): Whether the operator pays for texts and images
 
     Returns:
         texts (tuple[str, str]): The short and the full version
     """
+    if is_included:
+        short = full = "Scripts, pictures and voices are included."
+    else:
+        short = "You bring your own keys for texts and pictures, free ones are enough."
+        full = ("Texts and pictures come from services you connect with your own keys. "
+                "Groq and Pexels give you keys for free.")
     if price is None:
-        return (
-            f"Free, up to {shorts_per_day} Shorts a day. You bring your own keys for texts and pictures. "
-            "Free ones are enough.",
-            "Nothing here. Texts and pictures come from services you connect with your own keys. "
-            "Groq and Pexels give you keys for free.",
-        )
+        return f"Free, up to {shorts_per_day} Shorts a day. {short}", f"Nothing. {full}"
     cost = f"{price['text']} a {price['interval']}" if price["text"] else "A subscription"
     if price["text"] and price["has_tax"]:
         cost += " plus tax"
     return (
-        f"{cost} for {price['shorts']} Shorts. Cancel anytime. You bring your own keys for texts and pictures, "
-        "free ones are enough.",
+        f"{cost} for {price['shorts']} Shorts. Cancel anytime. {short}",
         f"{cost} for {price['shorts']} Shorts. You can cancel anytime and keep what you paid for until the end of "
-        "the month. Texts and pictures come from services you connect with your own keys. Groq and Pexels give you "
-        "keys for free.",
+        f"the month. {full}",
     )
 
 
@@ -282,9 +284,15 @@ class HostedApp:
             # Other websites that show a link need the whole address of the picture
             template = file.read().replace('content="/landing/', f'content="{limits.public_url}/landing/')
 
+        # The other services are only a choice for people with their own keys
+        is_included = bool(get_included_services())
+        for name in ("included", "own keys"):
+            kept = r"\1" if (name == "included") == is_included else ""
+            template = re.sub(rf"<!--{name}-->(.*?)<!--/{name}-->", kept, template, flags=re.DOTALL)
+
         def write_landing() -> str:
             billing = self._billing
-            lines = describe_cost(billing.describe_price() if billing else None, limits.shorts_per_day)
+            lines = describe_cost(billing.describe_price() if billing else None, limits.shorts_per_day, is_included)
             return template.replace("<!--cost-->", lines[0]).replace("<!--cost in full-->", lines[1])
 
         @self._public.api_route("/", methods=["GET", "HEAD"])

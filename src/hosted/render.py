@@ -14,6 +14,9 @@ import time
 from contextlib import contextmanager, suppress
 from typing import Callable, Iterator
 
+from config import INCLUDED_KEY_VARIABLES, MODEL_VARIABLE, get_included_services
+from web.settings import redact
+
 SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # How often a waiting or running job looks whether it was cancelled
@@ -24,7 +27,13 @@ LOG_CHARACTERS = 3000
 COMMAND = (sys.executable, "-m", "hosted.worker")
 
 # The only variables of the server a worker gets. The others contain passwords.
+# Of those, only the keys the work itself needs are added, see run_worker().
 KEPT_VARIABLES = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "HF_HOME", "HF_HUB_OFFLINE", "LD_LIBRARY_PATH")
+
+
+# If the operator pays for the services, their errors tell users nothing they could use
+FAILED_MESSAGE = ("This Short could not be made, and does not count. That is on our side. Please try again in a few "
+                  "minutes. If it happens again, change the topic a little.")
 
 
 class WorkError(RuntimeError):
@@ -174,8 +183,9 @@ def _read_messages(
     descriptor = process.stdout.fileno()
     while True:
         if time.monotonic() > deadline:
-            raise WorkTimeout("This took too long and was stopped. If the service for texts or images is slow, "
-                              "choose another one in Settings.")
+            hint = ("Please try again later." if get_included_services()
+                    else "If the service for texts or images is slow, choose another one in Settings.")
+            raise WorkTimeout(f"This took too long and was stopped. {hint}")
 
         is_ready, _, _ = select.select([descriptor], [], [], CHECK_SECONDS)
         if not is_ready:
@@ -222,7 +232,8 @@ def run_worker(
     Raises:
         WorkError: If it did not work
     """
-    environment = {name: os.environ[name] for name in KEPT_VARIABLES if name in os.environ}
+    names = KEPT_VARIABLES + ((*INCLUDED_KEY_VARIABLES.values(), MODEL_VARIABLE) if get_included_services() else ())
+    environment = {name: os.environ[name] for name in names if name in os.environ}
     process = None
 
     with tempfile.TemporaryDirectory(prefix="mpv2-job-", ignore_cleanup_errors=True) as temp_dir, \
@@ -257,6 +268,9 @@ def run_worker(
         if "result" in answer:
             return answer["result"]
         if "error" in answer:
+            if get_included_services():
+                print(f"A Short was not made: {redact(answer['error'])}", file=sys.stderr)
+                raise WorkError(FAILED_MESSAGE)
             # Where the files are is nothing for the page
             raise WorkError(answer["error"].replace(f"{data_dir}/", "").replace(data_dir, ""))
 

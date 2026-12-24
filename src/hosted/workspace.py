@@ -18,11 +18,10 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-import accounts
 import drafts
 
 from cache import get_accounts
-from config import DEFAULTS, use_data_dir
+from config import DEFAULTS, get_included_services, use_data_dir
 from hosted.billing import Billing, BillingError
 from hosted.limits import Limits
 from hosted.rates import RateLimiter
@@ -162,7 +161,6 @@ class Server:
         self.rates = RateLimiter()
         self.prepares = Slots(limits.prepare_slots)
         self.renders = Slots(limits.render_slots)
-        self.posts = Slots(limits.post_slots)
         self.users_dir = os.path.join(limits.data_dir, "users")
         os.makedirs(self.users_dir, mode=0o700, exist_ok=True)
         # Measured by tidy(), which walks through all files
@@ -277,7 +275,6 @@ class HostedDashboard(Dashboard):
             "shorts_per_day": limits.shorts_per_day,
             "shorts_kept": limits.shorts_kept,
             "days_kept": limits.days_kept,
-            "posts_per_day": limits.posts_per_day,
             "plan": self.server.billing.describe(self.user_id) if self.server.billing else None,
         }
 
@@ -288,8 +285,8 @@ class HostedDashboard(Dashboard):
 
     def check_new_account(self) -> None:
         maximum = self.server.limits.accounts
-        if sum(len(get_accounts(platform)) for platform in accounts.PLATFORMS) >= maximum:
-            raise HTTPException(429, f"You can have up to {maximum} accounts here.")
+        if len(get_accounts("youtube")) >= maximum:
+            raise HTTPException(429, f"You can have up to {maximum} channels here.")
 
     def _get_paid_month(self) -> int:
         """
@@ -330,7 +327,8 @@ class HostedDashboard(Dashboard):
             raise HTTPException(429, f"You can make {limits.shorts_per_day} Shorts per day here. "
                                      "The day starts again at midnight UTC.")
         if store.get_count(self.user_id, "attempt") >= limits.shorts_per_day * ATTEMPTS_PER_SHORT:
-            raise HTTPException(429, "Too many tries failed today. Check your keys, and try again tomorrow.")
+            hint = "Please" if get_included_services() else "Check your keys, and"
+            raise HTTPException(429, f"Too many tries failed today. {hint} try again tomorrow.")
         if store.get_total("short") >= limits.total_shorts_per_day:
             raise HTTPException(503, "The server has made all the Shorts it can today. Please come back tomorrow.")
         if self.server.prepares.waiting + self.server.renders.waiting >= limits.total_waiting:
@@ -362,14 +360,6 @@ class HostedDashboard(Dashboard):
             yield
         finally:
             self._listing.release()
-
-    def check_new_post(self) -> None:
-        limits = self.server.limits
-        waiting = sum(job["kind"] == "generate_tweet" and job["status"] == "queued" for job in self.jobs.snapshot())
-        if waiting >= 2:
-            raise HTTPException(429, "Wait until the other posts are written.")
-        if self.server.store.get_count(self.user_id, "post") + waiting >= limits.posts_per_day:
-            raise HTTPException(429, f"You can write {limits.posts_per_day} posts per day here.")
 
     def create_short(self, account_id: str, topic: str | None, report: Callable[..., None]) -> dict:
         limits, store = self.server.limits, self.server.store
@@ -411,7 +401,7 @@ class HostedDashboard(Dashboard):
                 is_rendering = is_rendering or stage == "voice"
                 report(stage, fraction, message)
 
-            task = {"kind": "short", "account_id": account_id, "topic": topic, "cores": limits.render_cores}
+            task = {"account_id": account_id, "topic": topic, "cores": limits.render_cores}
             try:
                 result = run_worker(self.folder, task, on_progress, limits.prepare_minutes, on_ready)
             except WorkTimeout:
@@ -481,17 +471,6 @@ class HostedDashboard(Dashboard):
             # tidy() finds it
             print(f"Could not delete a video in the storage: {err}", file=sys.stderr)
 
-    def write_post(self, account_id: str, report: Callable[..., None]) -> dict:
-        def on_wait(_: int) -> None:
-            report("writing", 0.0, "In the queue")
-
-        with self.server.posts.take(on_wait):
-            if not self.server.store.reserve(self.user_id, "post", self.server.limits.posts_per_day, sys.maxsize):
-                raise WorkError("The posts of today are used up. The day starts again at midnight UTC.")
-            report("writing", 0.0, "Writing a post...")
-            task = {"kind": "post", "account_id": account_id, "topic": None, "cores": 1}
-            return run_worker(self.folder, task, report, minutes=2)
-
     def delete_old_drafts(self) -> int:
         """
         Deletes videos that were kept long enough.
@@ -528,6 +507,8 @@ def describe_server(server: Server) -> dict:
         "source_url": limits.source_url,
         "shorts_per_day": limits.shorts_per_day,
         "days_kept": limits.days_kept,
+        # Whether nobody needs keys, because the operator pays for the texts and images
+        "is_included": bool(get_included_services()),
         # None if everything is free
         "price": server.billing.describe_price() if server.billing else None,
         # Who else has the videos, without the part that names the account

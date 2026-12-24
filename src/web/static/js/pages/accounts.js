@@ -31,7 +31,7 @@ function accountForm({ account, platform, profiles, defaultProfile, onSaved, clo
   const isProfileGone = Boolean(account?.profile_id) && !profiles.some((entry) => entry.id === account.profile_id);
   const [profile, profileHelp] = profileField(profiles, account ? (isProfileGone ? "" : account.profile_id) : defaultProfile, !isYoutube && !state.hosted);
   const problem = h("p", { class: "form-error", role: "alert" });
-  const submit = button(account ? "Save" : "Add the account", { kind: "primary", type: "submit" });
+  const submit = button(account ? "Save" : state.hosted ? "Add the channel" : "Add the account", { kind: "primary", type: "submit" });
 
   return h("form", {
     onsubmit: (event) => {
@@ -60,7 +60,7 @@ function accountForm({ account, platform, profiles, defaultProfile, onSaved, clo
     isYoutube && field("Language", language),
     isYoutube && h("datalist", { id: "languages" }, LANGUAGES.map((name) => h("option", { value: name }))),
     !state.hosted && field("Firefox profile", profile, { help: profileHelp }),
-    isYoutube && field("Channel ID", channel, { optional: true, help: "Only if the Google account has several channels. A link to the channel works too." }),
+    isYoutube && !state.hosted && field("Channel ID", channel, { optional: true, help: "Only if the Google account has several channels. A link to the channel works too." }),
     problem),
   h("footer", { class: "dialog-actions" }, button("Cancel", { onclick: close }), submit));
 }
@@ -71,6 +71,7 @@ export async function renderAccounts(root, { signal }) {
   let defaultProfile = "";
 
   const list = h("div");
+  const addLabel = state.hosted ? "Add a channel" : "Add an account";
 
   async function load() {
     [accounts, profiles] = await Promise.all([api("/api/accounts"), api("/api/profiles")]);
@@ -79,11 +80,15 @@ export async function renderAccounts(root, { signal }) {
   }
 
   function edit(account, platform) {
-    openDialog(account ? `Edit ${account.nickname}` : platform === "youtube" ? "Add a YouTube account" : "Add an X account",
+    openDialog(account ? `Edit ${account.nickname}` : state.hosted ? "Add a channel" : platform === "youtube" ? "Add a YouTube account" : "Add an X account",
       (close) => accountForm({ account, platform, profiles, defaultProfile, close, onSaved: () => load().catch((error) => toast(error.message, "error")) }));
   }
 
   function add() {
+    if (state.hosted) {
+      edit(null, "youtube");
+      return;
+    }
     let platform = "youtube";
     openDialog("Add an account", (close) => [
       h("div", { class: "dialog-body" },
@@ -96,7 +101,9 @@ export async function renderAccounts(root, { signal }) {
   async function remove(account, element) {
     const isSure = await confirm({
       title: `Remove ${account.nickname}?`,
-      body: h("p", {}, `This removes the account ${state.hosted ? "" : "and its schedules "}from MoneyPrinter. The account itself, its videos and your drafts stay.`),
+      body: h("p", {}, state.hosted
+        ? "This removes the description of the channel. Your Shorts stay."
+        : "This removes the account and its schedules from MoneyPrinter. The account itself, its videos and your drafts stay."),
       action: "Remove",
     });
     if (!isSure) return;
@@ -125,20 +132,20 @@ export async function renderAccounts(root, { signal }) {
   function show() {
     if (accounts.length === 0) {
       fill(list, h("div", { class: "empty" },
-        h("h2", {}, "No accounts yet"),
+        h("h2", {}, state.hosted ? "No channels yet" : "No accounts yet"),
         h("p", {}, state.hosted
-          ? "An account describes a YouTube channel or an X profile: what it is about, in which language, and how it sounds. MoneyPrinter does not log in to it."
+          ? "A channel says what your Shorts are about, in which language they are, and how they sound."
           : "An account describes a YouTube channel or an X profile: what it is about, how it sounds, and which Firefox profile is logged in to it. To make drafts for YouTube, you do not need a Firefox profile."),
-        button("Add an account", { kind: "primary", onclick: add })));
+        button(addLabel, { kind: "primary", onclick: add })));
       return;
     }
     fill(list, [["youtube", "YouTube"], ["twitter", "X"]].map(([platform, name]) => {
       const own = accounts.filter((account) => account.platform === platform);
-      return own.length > 0 && h("section", { class: "rows" }, h("h2", {}, name), h("ul", { class: "card" }, own.map(row)));
+      return own.length > 0 && h("section", { class: "rows" }, !state.hosted && h("h2", {}, name), h("ul", { class: "card" }, own.map(row)));
     }));
   }
 
   await load();
-  fill(root, h("header", { class: "page-head" }, h("h1", {}, "Accounts"),
-    accounts.length > 0 && button("Add an account", { onclick: add }, "create")), list);
+  fill(root, h("header", { class: "page-head" }, h("h1", {}, state.hosted ? "Channels" : "Accounts"),
+    accounts.length > 0 && button(addLabel, { onclick: add }, "create")), list);
 }

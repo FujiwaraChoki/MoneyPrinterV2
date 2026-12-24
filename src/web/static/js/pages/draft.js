@@ -3,7 +3,6 @@
 import { api, onFinished, onJobs, state } from "../api.js";
 import { busy, button, choices, confirm, field, fill, h, icon, link, toast, update as updateIn } from "../dom.js";
 import { VISIBILITIES, when } from "../format.js";
-import { youtubeStudio } from "../hosted.js";
 import { cancelButton, describeJob } from "../jobs.js";
 
 const LIMITS = { title: 100, description: 5000, tags: 500 };
@@ -33,7 +32,7 @@ export async function renderDraft(root, { signal, parameter: id, setTitle, onLea
 
   const video = h("video", { src: `/media/${draft.id}/video`, poster: `/media/${draft.id}/thumbnail`, controls: true, playsinline: true, preload: "metadata", "aria-label": `Video: ${draft.title}` });
   const texts = h("section", { class: "draft-texts", "aria-label": "Texts" });
-  const publishArea = h("section", { class: "card publish", "aria-label": "Publish" });
+  const publishArea = h("section", { class: "card publish", "aria-label": state.hosted ? "Download" : "Publish" });
   const heading = h("h1", {});
   let read = null;
   let save = null;
@@ -134,12 +133,14 @@ export async function renderDraft(root, { signal, parameter: id, setTitle, onLea
         await navigator.clipboard.writeText(draft[name]);
         toast("Copied.");
       } });
-      fill(publishArea, h("h2", {}, "Ready to upload"),
-        h("p", { class: "help" }, "Download the video, then upload it to YouTube, TikTok or Instagram with these texts."),
+      fill(publishArea, h("h2", {}, "Ready to download"),
+        h("p", { class: "help" }, "The video is yours. Copy the title and the description if you need them."),
         download,
         h("div", { class: "publish-copy" }, copy("title", "title"), copy("description", "description")),
         h("p", { class: "meta" }, `Deleted here on ${when(end)}`), facts,
-        h("p", { class: "actions" }, youtubeStudio(), deleteButton));
+        // Pexels asks for a link to it
+        state.hosted.is_included && h("p", { class: "meta" }, "Photos provided by ", h("a", { class: "text-link", href: "https://www.pexels.com", target: "_blank", rel: "noopener noreferrer" }, "Pexels")),
+        h("p", { class: "actions" }, deleteButton));
       return;
     }
 

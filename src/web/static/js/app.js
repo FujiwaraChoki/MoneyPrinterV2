@@ -17,12 +17,17 @@ import { renderSettings } from "./pages/settings.js";
 const PAGES = [
   { path: "home", label: "Home", icon: "home", render: renderHome },
   { path: "new", label: "New Short", short: "New", icon: "create", render: renderCreate, class: "nav-new" },
-  { path: "posts", label: "Posts", icon: "posts", render: renderPosts },
-  { path: "accounts", label: "Accounts", icon: "accounts", render: renderAccounts },
+  { path: "posts", label: "Posts", icon: "posts", render: renderPosts, isLocal: true },
+  { path: "accounts", label: "Accounts", hostedLabel: "Channels", icon: "accounts", render: renderAccounts },
   { path: "schedules", label: "Schedules", icon: "schedules", render: renderSchedules, isLocal: true },
   { path: "settings", label: "Settings", icon: "settings", render: renderSettings },
   { path: "plan", label: "Subscription", render: renderPlan, isHidden: true },
 ];
+
+/** Those of this version, with the names they have there. */
+const pages = () => (state.hosted
+  ? PAGES.filter((entry) => !entry.isLocal).map((entry) => ({ ...entry, label: entry.hostedLabel || entry.label }))
+  : PAGES);
 
 const THEME_ICONS = { system: "system", light: "sun", dark: "moon" };
 
@@ -62,7 +67,7 @@ function buildFrame() {
     h("nav", { class: "nav", "aria-label": "Main" },
       h("a", { class: "brand", href: "#/home", "aria-label": "MoneyPrinter, home" },
         icon("brand"), h("span", {}, "MoneyPrinter")),
-      h("ul", {}, PAGES.filter((entry) => !entry.isHidden && !(state.hosted && entry.isLocal)).map((entry) => h("li", { class: entry.class },
+      h("ul", {}, pages().filter((entry) => !entry.isHidden).map((entry) => h("li", { class: entry.class },
         h("a", { href: `#/${entry.path}`, dataset: { path: entry.path } },
           icon(entry.icon),
           h("span", { class: "nav-label" }, entry.label),
@@ -166,7 +171,7 @@ async function route() {
 
   const [name, parameter] = hash.slice(2).split("/");
   const isDraft = name === "drafts" && parameter;
-  const entry = PAGES.find((candidate) => candidate.path === name) || PAGES[0];
+  const entry = pages().find((candidate) => candidate.path === name) || PAGES[0];
 
   page?.controller.abort();
   const controller = new AbortController();

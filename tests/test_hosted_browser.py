@@ -65,7 +65,7 @@ def test_from_signing_up_to_leaving(site):
     # The link must not stay in the address bar
     assert site.firefox.current_url.endswith("#/home")
     nav = site.find("nav")[0].text
-    assert "Schedules" not in nav and "Accounts" in nav
+    assert "Schedules" not in nav and "Posts" not in nav and "Accounts" not in nav and "Channels" in nav
     text = site.find("main")[0].text
     assert "ChatGPT" not in text and "terminal" not in text and "Firefox" not in text
 
@@ -76,10 +76,9 @@ def test_from_signing_up_to_leaving(site):
     assert "Check setup" not in text and "ChatGPT" not in text and "Ollama" not in text
 
     site.open("accounts")
-    site.click("Add an account", "main button")
-    site.click("Continue", "dialog button")
+    site.click("Add a channel", "main button")
     dialog = site.wait_for("dialog", "What is the channel about?")
-    assert "Firefox" not in dialog.text
+    assert "Firefox" not in dialog.text and "Channel ID" not in dialog.text and "publish" not in dialog.text
     site.field("Name").send_keys("Cats daily")
     site.field("What is the channel about?").send_keys("Cats")
     site.click("", "dialog button[type=submit]")
@@ -93,8 +92,9 @@ def test_from_signing_up_to_leaving(site):
     site.click("", ".composer .button-primary")
     site.wait_for(".result-title", "Why cats sleep")
     site.click("Review the Short")
-    site.wait_for("h2", "Ready to upload")
+    site.wait_for("h2", "Ready to download")
     assert site.find("a", "Download the video") and not site.find("button", "Publish")
+    assert "YouTube" not in site.find("main")[0].text
     site.wait_for("p", "Deleted here on")
 
     user = site.app.store.find_user("ann@example.com")
@@ -106,6 +106,37 @@ def test_from_signing_up_to_leaving(site):
     site.click("Delete everything")
     site.wait_for("h1", "Turn a topic into a Short")
     assert not os.path.exists(folder)
+
+
+def test_nothing_asks_for_keys_if_the_operator_pays(monkeypatch, request):
+    monkeypatch.setenv("MPV2_OPENROUTER_API_KEY", "sk-or-of-the-operator")
+    monkeypatch.setenv("MPV2_PEXELS_API_KEY", "pexels-of-the-operator")
+    site = request.getfixturevalue("site")
+    site.open("signup")
+    assert "are included" in site.wait_for("main", "Free, up to 3 Shorts per day.").text
+    site.field("Email address").send_keys("ann@example.com")
+    site.click("Sign up", "button")
+    site.wait_for("h1", "Check your inbox")
+    site.firefox.get(next(word for word in site.inbox.mails[-1][2].split() if word.startswith(site.url)))
+    site.field("Password").send_keys(PASSWORD)
+    site.click("Save and continue")
+    site.wait_for("h1", "Make your first Short")
+    texts = [site.find("main")[0].text]
+    assert "Describe your channel" in texts[0]
+    site.click("Add a channel", "a")
+    site.wait_for("h2", "No channels yet")
+    texts.append(site.find("main")[0].text)
+    site.open("settings")
+    site.wait_for("h2", "Voice")
+    texts.append(site.find("main")[0].text)
+    # Not in this version, also not by its address
+    site.open("posts")
+    site.wait_for("h1", "Make your first Short")
+    site.open("about")
+    site.wait_for("h2", "Your Shorts")
+    texts.append(site.find("main")[0].text)
+    for text in texts:
+        assert not [word for word in (" key", "Groq", "publish", "Publish") if word in text], text
 
 
 def test_logging_in_with_a_wrong_password(site):
@@ -165,7 +196,7 @@ def test_subscribing(shop, monkeypatch, request):  # noqa: F811
     site.click("See what you get", "a")
     site.wait_for("h1", "$29 a month for 60 Shorts")
     site.click("Subscribe", "button")
-    site.wait_for("h1", "First, add a YouTube account")
+    site.wait_for("h1", "First, describe your channel")
 
     site.open("plan")
     site.wait_for("p", "0 of 60 Shorts made this month. It renews on")

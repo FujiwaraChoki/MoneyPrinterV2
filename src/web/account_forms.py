@@ -184,7 +184,8 @@ def list_accounts() -> list[dict]:
     """
     return [
         describe_account(platform, account)
-        for platform in PLATFORMS
+        # The hosted version only makes Shorts
+        for platform in (("youtube",) if is_hosted() else PLATFORMS)
         for account in get_accounts(platform)
     ]
 

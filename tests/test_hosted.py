@@ -122,8 +122,6 @@ def finish(monkeypatch):
 
     def run(data_dir, task, report, minutes, on_ready=None):
         assert get_data_dir() == data_dir
-        if task["kind"] == "post":
-            return {"text": f"A post by {os.path.basename(data_dir)[:4]}"}
         report("topic", 0.0, "Thinking...")
         while not gate.wait(0.02):
             report("topic", 0.0, "Thinking...")
@@ -424,9 +422,9 @@ def test_many_users_at_the_same_time_stay_apart(app, join):
     def use(number, visitor):
         for step in range(8):
             language = f"Language {number}-{step}"
-            visitor.send("PATCH", "/api/settings", {"values": {"twitter_language": language}})
+            visitor.send("PATCH", "/api/settings", {"values": {"edge_tts_voice": language}})
             groups = visitor.get("/api/settings").json()["groups"]
-            value = next(entry["value"] for group in groups for entry in group["fields"] if entry["key"] == "twitter_language")
+            value = next(entry["value"] for group in groups for entry in group["fields"] if entry["key"] == "edge_tts_voice")
             if value != language:
                 problems.append((language, value))
 
@@ -511,6 +509,10 @@ def test_there_is_no_firefox_no_chatgpt_and_no_schedule(app, join, finish):
     for path in (f"/api/drafts/{draft}/publish", "/api/posts/publish", "/api/schedules", "/api/chatgpt/login", "/api/settings/check"):
         assert ann.post(path, {"confirm": True}).status_code in (404, 405), path
     assert ann.get("/api/profiles").json() == []
+    # Posts for X would only be good for publishing them
+    assert ann.get("/api/posts").status_code == 404
+    assert ann.post("/api/posts/generate", {"account_id": channel}).status_code in (404, 405)
+    assert ann.post("/api/accounts/twitter", {"values": {"nickname": "B", "subject": "C"}}).status_code == 404
     assert ann.get("/api/accounts").json()[0]["publish_problem"] == ""
 
 
@@ -636,14 +638,10 @@ def test_a_full_server_makes_nothing_new(make_app, join, finish):
     assert "room for 1 Shorts" in make_short(ann, channel).json()["error"]
 
 
-def test_posts_and_accounts_are_limited(make_app, join, finish):
-    app = make_app(posts_per_day=1, accounts=1)
-    ann = join(app)
-    channel = add_channel(ann, "twitter")
+def test_channels_are_limited(make_app, join):
+    ann = join(make_app(accounts=1))
+    add_channel(ann)
     assert ann.post("/api/accounts/youtube", {"values": {"nickname": "B", "subject": "C"}}).status_code == 429
-    assert ann.post("/api/posts/generate", {"account_id": channel}).status_code == 200
-    assert wait_for_jobs(app)[0]["result"]["text"].startswith("A post by")
-    assert ann.post("/api/posts/generate", {"account_id": channel}).status_code == 429
 
 
 # Tidying up
@@ -854,6 +852,76 @@ def test_the_real_worker_explains_a_missing_key(app, join):
     )
 
 
+# Texts and images that the operator pays for
+
+
+@pytest.fixture
+def included(monkeypatch):
+    monkeypatch.setenv("MPV2_HOSTED", "1")
+    monkeypatch.setenv("MPV2_OPENROUTER_API_KEY", "sk-or-of-the-operator")
+    monkeypatch.setenv("MPV2_PEXELS_API_KEY", "pexels-of-the-operator")
+
+
+def test_nobody_needs_keys_if_the_operator_pays(included, app, join, monkeypatch):
+    ann = join(app)
+    folder = get_dashboard(app).folder
+    # Somebody who signed up when users still had their own keys
+    with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as file:
+        json.dump({"llm_provider": "groq", "groq_api_key": "gsk-of-ann", "image_provider": "gemini",
+                   "openrouter_api_key": "sk-of-ann", "openrouter_model": "expensive/model",
+                   "tts_provider": "openai", "stt_provider": "third_party_assemblyai", "caption_style": "clean"}, file)
+    with use_data_dir(folder):
+        assert (config.get_llm_provider(), config.get_openrouter_api_key()) == ("openrouter", "sk-or-of-the-operator")
+        assert config.get_llm_model() == config.DEFAULTS["openrouter_model"]
+        assert (config.get_image_provider(), config.get_pexels_api_key()) == ("pexels", "pexels-of-the-operator")
+        assert (config.get_tts_provider(), config.get_stt_provider()) == ("auto", "local_whisper")
+        assert config.get_groq_api_key() == "" and config.get_caption_style() == "clean"
+        monkeypatch.setenv("MPV2_OPENROUTER_MODEL", "maker/model")
+        assert config.get_llm_model() == "maker/model"
+
+    text = ann.get("/api/settings").text
+    keys = {entry["key"]: entry for group in ann.get("/api/settings").json()["groups"] for entry in group["fields"]}
+    assert set(keys) == {"script_sentence_length", "tts_provider", "tts_voice", "edge_tts_voice", "caption_style", "font"}
+    assert keys["tts_provider"]["value"] == "auto" and "openai" not in text and "of-the-operator" not in text
+    for key in ("openrouter_model", "openrouter_api_key", "llm_provider"):
+        assert ann.send("PATCH", "/api/settings", {"values": {key: "x"}}).status_code == 400
+    assert ann.send("PATCH", "/api/settings", {"values": {"tts_provider": "edge"}}).status_code == 200
+    assert ann.get("/api/models").status_code == 404
+    assert ann.get("/api/session").json()["hosted"]["is_included"]
+
+
+def test_the_keys_of_the_operator_need_the_right_names(app, join, monkeypatch, included):
+    monkeypatch.delenv("MPV2_PEXELS_API_KEY")
+    ann = join(app)
+    with use_data_dir(get_dashboard(app).folder):
+        assert config.get_openrouter_api_key() == "" and config.get_llm_provider() == "groq"
+    assert not ann.get("/api/session").json()["hosted"]["is_included"]
+    monkeypatch.delenv("MPV2_HOSTED")
+    monkeypatch.setenv("MPV2_PEXELS_API_KEY", "x")
+    assert config.get_included_services() == {}
+
+
+def test_the_worker_gets_the_keys_but_its_errors_stay_on_the_server(included, tmp_path, monkeypatch, capfd):
+    code = ("import os, json; print(json.dumps({'error': 'OpenRouter: HTTP 402 ' + os.environ['MPV2_OPENROUTER_API_KEY']"
+            " + str('MPV2_SMTP_PASSWORD' in os.environ)}))")
+    monkeypatch.setenv("MPV2_SMTP_PASSWORD", "secret")
+    with pytest.raises(WorkError) as caught:
+        run_code(tmp_path, monkeypatch, code)
+    assert str(caught.value) == render.FAILED_MESSAGE
+    log = capfd.readouterr().err
+    assert "OpenRouter: HTTP 402 [hidden]False" in log and "of-the-operator" not in log
+
+
+def test_the_first_page_only_talks_about_keys_if_they_are_needed(app, monkeypatch, inbox, make_app):
+    text = Visitor(app).get("/").text
+    assert "own keys for texts" in text and "Your keys are saved" in text and "photographers" not in text
+    monkeypatch.setenv("MPV2_OPENROUTER_API_KEY", "a-long-key")
+    monkeypatch.setenv("MPV2_PEXELS_API_KEY", "another-key")
+    text = Visitor(make_app()).get("/").text
+    assert "Scripts, pictures and voices are included." in text and "photographers on" in text
+    assert "keys" not in text and "Groq" not in text and "Gemini" not in text
+
+
 # The settings of the operator
 
 
@@ -870,6 +938,15 @@ def test_limits_come_from_the_environment(monkeypatch, tmp_path):
             patch.setenv(name, value)
             with pytest.raises(LimitsError, match=name):
                 load_limits()
+
+
+def test_the_keys_have_to_be_complete(monkeypatch, tmp_path, included):
+    monkeypatch.setenv("MPV2_PUBLIC_URL", URL)
+    monkeypatch.setenv("MPV2_HOSTED_DATA", str(tmp_path))
+    load_limits()
+    monkeypatch.setenv("MPV2_PEXELS_API_KEY", " ")
+    with pytest.raises(LimitsError, match="MPV2_PEXELS_API_KEY"):
+        load_limits()
 
 
 def test_the_mail_account_has_to_be_complete(monkeypatch):

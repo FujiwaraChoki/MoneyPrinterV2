@@ -98,6 +98,14 @@ SECRET_KEYS = [
     "dashboard_password",
 ]
 
+# The keys of the operator of a hosted version. Other names than on a local installation, so
+# that a key is never shared with the users by accident.
+INCLUDED_KEY_VARIABLES = {
+    "openrouter_api_key": "MPV2_OPENROUTER_API_KEY",
+    "pexels_api_key": "MPV2_PEXELS_API_KEY",
+}
+MODEL_VARIABLE = "MPV2_OPENROUTER_MODEL"
+
 LLM_PROVIDERS = ("ollama", "chatgpt", "openai", "openrouter", "groq", "custom")
 IMAGE_PROVIDERS = ("gemini", "openai", "pexels")
 TTS_PROVIDERS = ("kitten", "edge", "openai", "auto")
@@ -130,6 +138,31 @@ def is_hosted() -> bool:
         is_hosted (bool): True if MPV2_HOSTED is 1
     """
     return os.environ.get("MPV2_HOSTED") == "1"
+
+
+def get_included_services() -> dict[str, str]:
+    """
+    Gets what the operator of a hosted version pays for all users: the texts from OpenRouter
+    and the photos from Pexels. Nobody has to enter a key then.
+
+    Returns:
+        values (dict[str, str]): Config values that apply instead of those of the user,
+            empty if everybody brings their own keys
+    """
+    if not is_hosted():
+        return {}
+    keys = {key: os.environ.get(name, "").strip() for key, name in INCLUDED_KEY_VARIABLES.items()}
+    if not all(keys.values()):
+        return {}
+    model = os.environ.get(MODEL_VARIABLE, "").strip()
+    return {
+        **dict.fromkeys(SECRET_KEYS, ""),
+        **keys,
+        "llm_provider": "openrouter",
+        "openrouter_model": model or DEFAULTS["openrouter_model"],
+        "image_provider": "pexels",
+        "stt_provider": "local_whisper",
+    }
 
 
 def get_data_dir() -> str:
@@ -342,7 +375,13 @@ def _get(key: str):
     Returns:
         value (Any): The configured value or the default
     """
+    included = get_included_services()
+    if key in included:
+        return included[key]
     value = load_config().get(key)
+    if included and key == "tts_provider" and value == "openai":
+        # Chosen when users still had their own keys
+        return "auto"
     return value if value is not None else copy.deepcopy(DEFAULTS[key])
 
 
@@ -394,7 +433,7 @@ def _get_api_key(key: str, *variables: str) -> str:
         api_key (str): The API key, empty if there is none
     """
     if is_hosted():
-        # Never the key of the operator for the work of somebody else
+        # Never a key of the operator by accident, see get_included_services()
         variables = ()
     candidates = [str(_get(key)), *(os.environ.get(name, "") for name in variables)]
     return next((value.strip() for value in candidates if value.strip()), "")

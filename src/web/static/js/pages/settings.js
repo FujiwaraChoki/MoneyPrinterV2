@@ -149,7 +149,7 @@ export async function renderSettings(root, { signal, onLeave, parameter }) {
     changes.clear();
     models = null;
     show();
-    toast("Saved. New videos and posts use it right away.");
+    toast(`Saved. New ${state.hosted ? "Shorts" : "videos and posts"} use it right away.`);
   }
 
   /** Leads from a line of the setup check to the setting it is about. */

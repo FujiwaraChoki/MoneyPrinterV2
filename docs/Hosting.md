@@ -1,6 +1,6 @@
 # Hosting
 
-The hosted version is one server for many people. They sign up with their email address, enter their own API keys, and make Shorts in the browser. There is one at [mp.yves.computer](https://mp.yves.computer).
+The hosted version is one server for many people. They sign up with their email address and make Shorts in the browser. There is one at [mp.yves.computer](https://mp.yves.computer).
 
 If you only want to use MPV2 yourself, take the [dashboard](./Dashboard.md) or [Docker](./Docker.md). Both can do more.
 
@@ -9,10 +9,9 @@ If you only want to use MPV2 yourself, take the [dashboard](./Dashboard.md) or [
 | | On your computer | Hosted |
 | --- | --- | --- |
 | Shorts | Uploads them to YouTube | People download them |
-| Posts for X | Publishes them | Opens X with the text |
-| Schedules, Post Bridge, outreach | Yes | No, there is no Firefox on the server |
-| Texts | Also Ollama, your own server and ChatGPT plans | Groq, OpenAI or OpenRouter, with the key of the user |
-| Images | Pexels, Gemini, OpenAI | The same, with the key of the user |
+| Posts for X, schedules, Post Bridge, outreach | Yes | No. Nothing is published from the server, it has no Firefox |
+| Texts | Also Ollama, your own server and ChatGPT plans | OpenRouter with [your key](#texts-and-images), or Groq, OpenAI and OpenRouter with the key of each user |
+| Images | Pexels, Gemini, OpenAI Pexels with your key, or all three with the key of each user |
 
 OpenAI allows ChatGPT plans only in apps that people run on their own computer. Do not add them here without asking OpenAI.
 
@@ -55,15 +54,13 @@ Set them in `moneyprinter.env`, then run the last command again.
 | `MPV2_RENDER_SLOTS` | `1` | Shorts that are rendered at the same time. The others wait in a queue. |
 | `MPV2_RENDER_CORES` | `3` | Processor cores for one Short. It runs with a low priority. |
 | `MPV2_RENDER_MINUTES` | `10` | Voice, captions and rendering of one Short. It is stopped if it takes longer. |
-| `MPV2_PREPARE_SLOTS` | `4` | Shorts whose texts and images are made at the same time. That only waits for the services of the users. |
+| `MPV2_PREPARE_SLOTS` | `4` | Shorts whose texts and images are made at the same time. That only waits for other services. |
 | `MPV2_PREPARE_MINUTES` | `5` | How long that may take. |
-| `MPV2_POST_SLOTS` | `2` | Posts that are written at the same time. |
 | `MPV2_SHORTS_PER_DAY` | `3` | Per user. Days start at midnight UTC, and failed Shorts do not count, except if they took too long. |
-| `MPV2_POSTS_PER_DAY` | `30` | Per user. |
 | `MPV2_SHORTS_WAITING` | `2` | Unfinished Shorts per user. |
 | `MPV2_SHORTS_KEPT` | `10` | Finished Shorts per user. |
 | `MPV2_USER_MEGABYTES` | `1000` | The files of one user. |
-| `MPV2_ACCOUNTS` | `10` | YouTube and X accounts per user. |
+| `MPV2_ACCOUNTS` | `10` | Channels per user. |
 | `MPV2_DAYS_KEPT` | `7` | Then a Short is deleted. |
 | `MPV2_TOTAL_SHORTS_PER_DAY` | `40` | For all users together. |
 | `MPV2_TOTAL_WAITING` | `20` | The length of the queue. |
@@ -72,6 +69,22 @@ Set them in `moneyprinter.env`, then run the last command again.
 | `MPV2_EMAILS_PER_DAY` | `200` | To people who sign up, and as many again to users who forgot their password. |
 
 `compose.yaml` also limits the container to 4 cores and 6 GB of memory.
+
+## Texts and images
+
+With your own keys, people need no other accounts. Texts then come from [OpenRouter](https://openrouter.ai) and photos from [Pexels](https://www.pexels.com/api/), and the settings do not show services, models or keys. This also applies to people who entered keys before.
+
+| Variable | Description |
+| --- | --- |
+| `MPV2_OPENROUTER_API_KEY` | Give the key a monthly limit. When it is reached, no more Shorts are made. |
+| `MPV2_PEXELS_API_KEY` | Free. |
+| `MPV2_OPENROUTER_MODEL` | `openai/gpt-6-luna`. Every model of OpenRouter that writes text, better with structured outputs. |
+
+Set both keys or none. Without them, all users enter their own keys in the settings. `sudo docker exec moneyprinter python -m hosted test-services` writes a sentence and finds a photo.
+
+- Pexels allows 200 requests per hour and 20,000 per month. A Short needs one to three per scene. If you [ask them](https://www.pexels.com/api/documentation/) and show the link to Pexels, they raise the limit for free. The page of a Short has that link, and the description names the photographers.
+- Requests only go to providers that do not collect what users write. If OpenRouter has none for your model, no texts are written.
+- If something fails, users only read that it is not their fault. The reason is in `sudo docker logs moneyprinter`.
 
 ## Emails
 
@@ -101,7 +114,7 @@ For Cloudflare R2, create a private bucket and an API token with **Object Read &
 
 ## Subscriptions
 
-Without more settings, everything is free. With Stripe, people need a subscription to make Shorts. The account itself, posts for X and Shorts that are finished already need none.
+Without more settings, everything is free. With Stripe, people need a subscription to make Shorts. The account itself and Shorts that are finished already need none.
 
 1. Create a product with a monthly price.
 2. Create a restricted key with **Write** for Checkout Sessions, Subscriptions and Customer portal, and **Read** for Prices, Products and Customers.
@@ -141,7 +154,7 @@ Update with `git pull`, then `up -d --build` again. Shorts in the queue are lost
 
 ## Data
 
-Everything except the videos in a [bucket](#storage-for-the-videos) is in `/var/lib/moneyprinter`: `users.db` with the addresses and the hashes of the passwords, and one folder per user in `users/`. **The API keys of the users are in there as plain text**, because the server needs them to call the services. Only the user of the container can read the folder. Protect the server and its backups accordingly.
+Everything except the videos in a [bucket](#storage-for-the-videos) is in `/var/lib/moneyprinter`: `users.db` with the addresses and the hashes of the passwords, and one folder per user in `users/`. If users bring their own API keys, **the keys are in there as plain text**, because the server needs them to call the services. Only the user of the container can read the folder. Protect the server and its backups accordingly.
 
 You are responsible for the data of the people who sign up, and for what the laws in your country ask of you. The page **What is stored** describes what the software does, change it in `src/web/static/js/hosted.js` if you do something else.
 

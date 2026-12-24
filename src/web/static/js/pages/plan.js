@@ -31,7 +31,9 @@ export function planPanel(plan) {
     h("ul", { class: "plan-list" },
       h("li", {}, `${price.shorts} finished vertical videos every ${price.interval}, up to ${state.hosted.shorts_per_day} a day`),
       h("li", {}, `Each one waits ${state.hosted.days_kept} days for you to download it`),
-      h("li", {}, "You use your own keys for texts and pictures, free ones are enough"),
+      h("li", {}, state.hosted.is_included
+        ? "Scripts, photos, voices and captions are included, you need no other accounts"
+        : "You use your own keys for texts and pictures, free ones are enough"),
       h("li", {}, "Cancel anytime, it then runs until the end of the month you paid for")),
     h("div", { class: "actions" }, openStripe("Subscribe", "checkout", "primary")),
     h("p", { class: "help" }, "You pay on a page of Stripe."));

@@ -5,6 +5,8 @@ import os
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from config import INCLUDED_KEY_VARIABLES
+
 
 class LimitsError(RuntimeError):
     """Raised when an environment variable cannot be used. The message names it."""
@@ -49,17 +51,15 @@ class Limits:
     # Processor cores for one video. It also runs with a low priority.
     render_cores: int = 3
     render_minutes: int = 10
-    # Texts and images only wait for the services of the user, so several users can do that
-    # at the same time
+    # Texts and images only wait for other services, so several users can do that at the
+    # same time
     prepare_slots: int = 4
     prepare_minutes: int = 5
-    post_slots: int = 2
 
     # Per user
     shorts_per_day: int = 3
     # Only with a subscription, see hosted.billing
     shorts_per_month: int = 60
-    posts_per_day: int = 30
     shorts_waiting: int = 2
     shorts_kept: int = 10
     accounts: int = 10
@@ -115,6 +115,10 @@ def load_limits() -> Limits:
     data_dir = os.environ.get("MPV2_HOSTED_DATA", "").strip()
     if not os.path.isabs(data_dir):
         raise LimitsError("MPV2_HOSTED_DATA must be the full path of a folder.")
+
+    keys = [name for name in INCLUDED_KEY_VARIABLES.values() if os.environ.get(name, "").strip()]
+    if len(keys) == 1:
+        raise LimitsError(f"Set both of {' and '.join(INCLUDED_KEY_VARIABLES.values())}, or none of them.")
 
     texts = {
         "contact": os.environ.get("MPV2_CONTACT", "").strip(),

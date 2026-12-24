@@ -42,7 +42,7 @@ function resultPanel(job) {
     h("h2", {}, job.status === "failed" ? "The Short was not made" : "Cancelled"),
     h("p", { class: "problem-topic" }, topicOf(job)),
     job.error && h("p", {}, job.error),
-    h("p", { class: "actions" }, usageButton(job.error), retryButton(job), job.status === "failed" && link("Check settings", "#/settings", "quiet")));
+    h("p", { class: "actions" }, usageButton(job.error), retryButton(job), job.status === "failed" && !state.hosted?.is_included && link("Check settings", "#/settings", "quiet")));
 }
 
 export async function renderCreate(root, { signal }) {
@@ -56,9 +56,9 @@ export async function renderCreate(root, { signal }) {
   if (accounts.length === 0) {
     fill(root,
       h("div", { class: "empty" },
-        h("h1", {}, "First, add a YouTube account"),
-        h("p", {}, "The account tells MoneyPrinter what your channel is about, in which language and in what tone it writes."),
-        link("Add an account", "#/accounts", "primary")));
+        h("h1", {}, state.hosted ? "First, describe your channel" : "First, add a YouTube account"),
+        h("p", {}, `${state.hosted ? "It" : "The account"} tells MoneyPrinter what your channel is about, in which language and in what tone it writes.`),
+        link(state.hosted ? "Add a channel" : "Add an account", "#/accounts", "primary")));
     return;
   }
 
@@ -115,7 +115,7 @@ export async function renderCreate(root, { signal }) {
   },
   topicField, surprise,
   h("div", { class: "composer-foot" },
-    field("Account", select, { isLabelHidden: true }),
+    field(state.hosted ? "Channel" : "Account", select, { isLabelHidden: true }),
     choices("What is it about?", "mode", [{ value: "topic", label: "My topic" }, { value: "surprise", label: SURPRISE }],
       remembered.mode, (mode) => { remembered.mode = mode; showMode(); }, { isLegendHidden: true }),
     submit));

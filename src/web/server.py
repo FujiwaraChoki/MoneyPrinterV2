@@ -30,7 +30,7 @@ import scheduler
 import schedules
 
 from cache import get_account, get_accounts
-from config import ConfigError, get_llm_provider, is_hosted
+from config import ConfigError, get_included_services, get_llm_provider, is_hosted
 from status import info, success, warning
 from web import account_forms, settings
 from web.jobs import Job, JobError, JobQueue
@@ -200,11 +200,6 @@ class Dashboard:
     def check_new_short(self) -> None:
         """
         Checks that another Short may be made. The hosted version has limits.
-        """
-
-    def check_new_post(self) -> None:
-        """
-        Checks that another post may be written. The hosted version has limits.
         """
 
     def create_short(self, account_id: str, topic: str | None, report: Callable[..., None]) -> dict:
@@ -593,9 +588,10 @@ def _add_draft_routes(app: FastAPI, dashboard: Dashboard) -> None:
             is_stoppable=False,
         ))
 
+
 def _add_post_routes(app: FastAPI, dashboard: Dashboard) -> None:
     """
-    Adds everything about posts for X.
+    Adds everything about posts for X. The hosted version has none.
 
     Args:
         app (FastAPI): The application
@@ -640,12 +636,7 @@ def _add_post_routes(app: FastAPI, dashboard: Dashboard) -> None:
             account_id=account["id"],
             account_name=account["nickname"],
         )
-        with dashboard.adding:
-            dashboard.check_new_post()
-            return dashboard.submit(job)
-
-    if is_hosted():
-        return
+        return dashboard.submit(job)
 
     @app.post("/api/posts/publish")
     def publish_post(body: PublishPostBody) -> dict:
@@ -691,6 +682,8 @@ def _add_account_routes(app: FastAPI, dashboard: Dashboard) -> None:
 
     @app.post("/api/accounts/{platform}")
     def create_account(platform: Literal["youtube", "twitter"], body: ValuesBody) -> dict:
+        if is_hosted() and platform != "youtube":
+            raise HTTPException(404, "There are only channels for Shorts here.")
         with dashboard.adding:
             dashboard.check_new_account()
             return account_forms.create_account(platform, body.values)
@@ -794,6 +787,10 @@ def _add_settings_routes(app: FastAPI, dashboard: Dashboard) -> None:
             settings.save(body.values, is_local=dashboard.access.is_local)
         return settings.describe()
 
+    if get_included_services():
+        # The operator chooses the model
+        return
+
     @app.get("/api/models")
     def list_models() -> dict:
         # Loads the client libraries of the providers
@@ -876,9 +873,9 @@ def create_app(dashboard: Dashboard) -> FastAPI:
     _add_error_handlers(app)
     _add_session_routes(app, dashboard)
     _add_draft_routes(app, dashboard)
-    _add_post_routes(app, dashboard)
     _add_account_routes(app, dashboard)
     if not is_hosted():
+        _add_post_routes(app, dashboard)
         _add_schedule_routes(app, dashboard)
     _add_settings_routes(app, dashboard)
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

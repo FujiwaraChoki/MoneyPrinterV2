@@ -12,6 +12,7 @@ from config import (
     get_custom_llm_api_key,
     get_custom_llm_base_url,
     get_groq_api_key,
+    get_included_services,
     get_llm_model,
     get_llm_provider,
     get_ollama_base_url,
@@ -34,6 +35,10 @@ PROVIDER_LABELS = {
 
 # Local models can take minutes for an answer
 REPLY_TIMEOUT = 600
+
+# If the operator of a hosted version pays: a limit for one reply with its reasoning, and
+# only companies that do not collect what users write
+INCLUDED_OPTIONS = {"max_tokens": 16000, "provider": {"data_collection": "deny"}}
 
 # The model lists of OpenAI and Groq do not tell what a model is made for
 NOT_FOR_TEXT_PATTERN = re.compile(
@@ -505,6 +510,8 @@ def _generate_with_api(
         text (str): The raw reply, can be empty
     """
     payload = {"model": model, "messages": messages}
+    if get_included_services():
+        payload |= INCLUDED_OPTIONS
 
     if json_schema and (provider, model) not in _without_schema_support:
         response_format = {

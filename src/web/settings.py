@@ -55,12 +55,14 @@ MAX_TEXT_LENGTH = 2000
 # left out on purpose.
 HOSTED_KEYS = (
     "llm_provider", "openai_api_key", "openai_model", "openrouter_api_key", "openrouter_model",
-    "groq_api_key", "groq_model", "script_sentence_length", "twitter_language",
+    "groq_api_key", "groq_model", "script_sentence_length",
     "image_provider", "nanobanana2_api_key", "nanobanana2_model", "nanobanana2_aspect_ratio",
     "openai_image_api_key", "openai_image_model", "openai_image_size", "pexels_api_key",
     "tts_provider", "tts_voice", "edge_tts_voice", "openai_tts_api_key", "openai_tts_model",
     "openai_tts_voice", "caption_style", "font", "stt_provider", "assembly_ai_api_key",
 )
+# What is left if the operator pays for the texts and images, see config.get_included_services()
+INCLUDED_KEYS = ("script_sentence_length", "tts_provider", "tts_voice", "edge_tts_voice", "caption_style", "font")
 # OpenAI only allows ChatGPT plans in apps that run on the computer of the user
 HOSTED_LLM_PROVIDERS = ("openai", "openrouter", "groq")
 # About 40 seconds
@@ -317,13 +319,19 @@ def _limit_groups(groups: list[Group]) -> list[Group]:
     Returns:
         groups (list[Group]): The groups that still have settings
     """
+    is_included = bool(config.get_included_services())
     for group in groups:
-        group.settings = [setting for setting in group.settings if setting.key in HOSTED_KEYS]
+        if group.id == "writing":
+            group.help = ("What is said in a Short." if is_included
+                          else "The language model that writes topics, scripts and titles.")
+        group.settings = [setting for setting in group.settings
+                          if setting.key in (INCLUDED_KEYS if is_included else HOSTED_KEYS)]
         for setting in group.settings:
             setting.options = [
                 (value, label.replace("on this computer", "free"))
                 for value, label in setting.options
-                if setting.key != "llm_provider" or value in HOSTED_LLM_PROVIDERS
+                if (setting.key != "llm_provider" or value in HOSTED_LLM_PROVIDERS)
+                and not (is_included and setting.key == "tts_provider" and value == "openai")
             ]
             if setting.key == "script_sentence_length":
                 setting.maximum = HOSTED_MAX_SENTENCES
@@ -365,6 +373,8 @@ def describe() -> dict:
 
         if value is None:
             value = _get_default(setting.key)
+        if setting.key == "tts_provider" and config.get_included_services():
+            value = config.get_tts_provider()
         if setting.kind == "profile":
             path = account_forms.normalize_path(value)
             described["value"] = account_forms.get_profile_id(path) if path else ""
@@ -526,7 +536,7 @@ def redact(text: str) -> str:
         current = {}
 
     secrets = [_lookup(current, key) for key in config.SECRET_KEYS]
-    secrets += [os.environ.get(name) for name in ENVIRONMENT_VARIABLES.values()]
+    secrets += [os.environ.get(name) for name in (*ENVIRONMENT_VARIABLES.values(), *config.INCLUDED_KEY_VARIABLES.values())]
     for secret in sorted({str(value) for value in secrets if value}, key=len, reverse=True):
         # A password like "a" would tear the text apart, and says nothing anyway
         if len(secret) >= 4:

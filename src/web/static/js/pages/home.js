@@ -61,16 +61,18 @@ function firstSteps(accounts, chatgpt, settings, signal, onChange) {
   const { price, usage } = state.hosted || {};
   return h("section", { class: "first-steps" },
     h("h1", {}, "Make your first Short"),
-    h("p", { class: "lead" }, "MoneyPrinter writes, illustrates and narrates vertical videos. Nothing goes online before you have watched it."),
-    h("ol", {}, state.hosted ? firstServices(step, firstKeys(settings)) : [
+    h("p", { class: "lead" }, `MoneyPrinter writes, illustrates and narrates vertical videos. ${state.hosted ? "You download them when they are finished." : "Nothing goes online before you have watched it."}`),
+    h("ol", {}, state.hosted ? !state.hosted.is_included && firstServices(step, firstKeys(settings)) : [
       step(chatgpt.is_used, "Choose who writes", chatgpt.is_used
         ? "Your ChatGPT plan writes the texts."
         : "Use your ChatGPT plan, or a free model on this computer.",
       h("div", { class: "actions" }, chatgptPanel(chatgpt, { signal, onChange, isCompact: true, others: [link("Other services", "#/settings", "quiet")] }))),
       step(false, "Choose who draws", "Images come from Gemini, OpenAI or free Pexels photos. Each needs its own key.",
         h("div", { class: "actions" }, link("Open settings", "#/settings")))],
-      step(hasAccount, "Add a YouTube account", `It says what your channel is about. ${state.hosted ? "MoneyPrinter does not log in to it." : "The Firefox profile to publish with can wait."}`,
-        h("div", { class: "actions" }, link("Add an account", "#/accounts"))),
+      step(hasAccount, state.hosted ? "Describe your channel" : "Add a YouTube account", state.hosted
+        ? "What it is about, in which language, and how it sounds."
+        : "It says what your channel is about. The Firefox profile to publish with can wait.",
+      h("div", { class: "actions" }, link(state.hosted ? "Add a channel" : "Add an account", "#/accounts"))),
       price && step(usage.plan.is_active, "Subscribe", `${priceText(price)}. Cancel anytime.`,
         h("div", { class: "actions" }, link("See what you get", "#/plan"))),
       step(false, "Write a topic", "Or let it pick one. A few minutes later, the Short waits here for your review.",

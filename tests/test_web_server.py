@@ -64,7 +64,7 @@ def test_the_page_works_without_other_servers(browser):
                 addresses = set(re.findall(r"https?://[^\s\"'`)]+", response.text))
                 # Only links. The policy above keeps the page from loading anything from them.
                 assert addresses <= {
-                    "http://www.w3.org/2000/svg", "https://studio.youtube.com", "https://x.com/intent/post?text=${encodeURIComponent(text.value.trim(",
+                    "http://www.w3.org/2000/svg", "https://studio.youtube.com", "https://www.pexels.com",
                     "https://console.groq.com/keys", "https://platform.openai.com/api-keys",
                     "https://openrouter.ai/settings/keys", "https://aistudio.google.com/apikey",
                     "https://www.pexels.com/api/key/", "https://www.assemblyai.com/dashboard/api-keys",

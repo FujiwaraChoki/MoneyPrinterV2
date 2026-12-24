@@ -10,6 +10,7 @@ Runs and looks after the hosted version:
     python -m hosted test-storage        writes, reads and deletes a file in the storage
     python -m hosted test-mail EMAIL     sends an email
     python -m hosted test-billing        asks Stripe for the price
+    python -m hosted test-services       writes a sentence and finds a photo with your keys
 """
 
 import argparse
@@ -172,6 +173,41 @@ def _test_billing() -> None:
     print(f"Stripe works in {mode} mode: {price['text']} per {price['interval']} for {price['shorts']} Shorts.")
 
 
+def _test_services() -> None:
+    """
+    Uses the services that the operator pays for like a Short does.
+
+    Returns:
+        None
+    """
+    import tempfile
+    import time
+
+    import config
+
+    from hosted.limits import load_limits
+    from image_provider import generate_image, get_image_credit
+    from llm_provider import generate_json
+
+    load_limits()
+    if not config.get_included_services():
+        raise RuntimeError("There are no keys for texts and images. Users bring their own.")
+    schema = {
+        "type": "object", "properties": {"sentence": {"type": "string"}},
+        "required": ["sentence"], "additionalProperties": False,
+    }
+    with tempfile.TemporaryDirectory() as folder, config.use_data_dir(folder):
+        with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as file:
+            file.write("{}")
+        os.mkdir(os.path.join(folder, ".mp"))
+        start = time.monotonic()
+        reply = generate_json("Write one short sentence about why cats purr.", schema)
+        print(f"{config.get_openrouter_model()} wrote in {time.monotonic() - start:.1f} seconds: {reply['sentence']}")
+        path = generate_image("a sleeping cat", os.path.join(folder, "photo.png"))
+        print(f"Pexels has a photo: {get_image_credit(path)}")
+    print("The services work.")
+
+
 def _test_mail(email: str) -> None:
     """
     Sends an email like the server does.
@@ -210,6 +246,7 @@ def main() -> int:
     commands.add_parser("users", help="list the users")
     commands.add_parser("test-storage", help="write, read and delete a file in the storage")
     commands.add_parser("test-billing", help="ask Stripe for the price")
+    commands.add_parser("test-services", help="write a sentence and find a photo with your keys")
     commands.add_parser("test-mail", help="send an email").add_argument("email")
     for name in ("block", "unblock", "delete"):
         commands.add_parser(name, help=f"{name} a user").add_argument("email")
@@ -224,6 +261,8 @@ def main() -> int:
             _test_storage()
         elif options.command == "test-billing":
             _test_billing()
+        elif options.command == "test-services":
+            _test_services()
         elif options.command == "test-mail":
             _test_mail(options.email)
         else:

@@ -1,5 +1,5 @@
 """
-Makes one Short or post for one user, in a process of its own: "python -m hosted.worker".
+Makes one Short for one user, in a process of its own: "python -m hosted.worker".
 
 The speech and video libraries need a lot of memory, which is free again once this ends.
 Reads the task as one line of JSON from the standard input, and writes one JSON object per
@@ -41,7 +41,7 @@ def _work(task: dict, send) -> dict:
     Does the work.
 
     Args:
-        task (dict): "kind", "account_id" and "topic"
+        task (dict): "account_id" and "topic"
         send (Callable): Sends a message to the server
 
     Returns:
@@ -52,9 +52,6 @@ def _work(task: dict, send) -> dict:
     import storyboard
 
     storyboard.MAX_SCRIPT_LENGTH = MAX_SCRIPT_LENGTH
-    if task["kind"] == "post":
-        return {"text": pipeline.generate_tweet(task["account_id"])}
-
     may_render = False
 
     def report(stage: str, fraction: float, message: str = "") -> None:
