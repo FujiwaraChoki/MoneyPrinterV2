@@ -20,7 +20,8 @@ services:
       # The downloaded speech models
       - models:/home/mpv2/.cache
     tmpfs:
-      - /tmp:size=1g,mode=1777
+      # espeak-ng, a part of KittenTTS, copies its library to /tmp and loads it from there
+      - /tmp:size=1g,mode=1777,exec
     read_only: true
     init: true
     cap_drop: [ALL]
