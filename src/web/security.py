@@ -175,6 +175,43 @@ class Access:
         own_name = socket.gethostname().lower()
         return name in {self._host, own_name, f"{own_name.split('.')[0]}.local"}
 
+    def get_cookie_name(self, port: int | None) -> str:
+        """
+        Gets the name of the session cookie. Browsers share cookies between ports, so two
+        dashboards on one computer need different names.
+
+        Args:
+            port (int | None): The port of the server
+
+        Returns:
+            name (str): The name
+        """
+        return f"mpv2_session_{port or 80}"
+
+    def is_public(self, path: str) -> bool:
+        """
+        Checks if a request works without being logged in.
+
+        Args:
+            path (str): The path of the request
+
+        Returns:
+            is_public (bool): True for logging in, which tells nothing about the user
+        """
+        return path in PUBLIC_API_PATHS
+
+    def needs_token(self, path: str) -> bool:
+        """
+        Checks if a request that changes something needs the token of the page.
+
+        Args:
+            path (str): The path of the request
+
+        Returns:
+            needs_token (bool): False for logging in, the page gets the token with it
+        """
+        return path != "/api/login"
+
     def needs_login(self) -> bool:
         """
         Checks if a password is needed.
@@ -283,20 +320,6 @@ class Access:
                 self._sessions = {session_id: (session[0], after)} if session else {}
 
 
-def get_cookie_name(port: int | None) -> str:
-    """
-    Gets the name of the session cookie. Browsers share cookies between ports, so two
-    dashboards on one computer need different names.
-
-    Args:
-        port (int | None): The port of the server
-
-    Returns:
-        name (str): The name
-    """
-    return f"mpv2_session_{port or 80}"
-
-
 class Guard:
     """
     ASGI middleware that checks every request and adds the security headers. Written
@@ -393,7 +416,7 @@ class Guard:
         session_id = self._read_session(get("cookie"), scope)
         scope.setdefault("state", {})["session_id"] = session_id
 
-        is_public = path in PUBLIC_API_PATHS
+        is_public = self._access.is_public(path)
         if (
             is_data
             and not is_public
@@ -409,7 +432,7 @@ class Guard:
         if origin.scheme not in ("http", "https") or origin.netloc.lower() != hosts[0].lower():
             raise Refused(403, "Other websites cannot use the dashboard.")
 
-        if path != "/api/login" and not hmac.compare_digest(
+        if self._access.needs_token(path) and not hmac.compare_digest(
             get(TOKEN_HEADER).encode(), self._access.token.encode()
         ):
             raise Refused(
@@ -430,7 +453,7 @@ class Guard:
         Returns:
             session_id (str): The ID, empty if there is none
         """
-        name = get_cookie_name((scope.get("server") or (None, None))[1])
+        name = self._access.get_cookie_name((scope.get("server") or (None, None))[1])
         # Not with SimpleCookie: other programs on this computer share their cookies with
         # the dashboard, and it gives up on all of them if it does not like one
         for part in cookie_header.split(";"):

@@ -14,10 +14,8 @@ if SRC_DIR not in sys.path:
 
 import cache
 import config
-import drafts
 import storyboard
 import youtube_studio
-from classes import YouTube as module
 from classes.YouTube import YouTube
 from llm_provider import LLMError
 from storyboard import StoryScene, VideoGenerationError
@@ -26,8 +24,7 @@ from storyboard import StoryScene, VideoGenerationError
 @pytest.fixture
 def root(tmp_path, monkeypatch):
     """A project folder of its own, with a config and an empty cache."""
-    for target in (config, cache, drafts, module):
-        monkeypatch.setattr(target, "ROOT_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "ROOT_DIR", str(tmp_path))
     (tmp_path / "config.json").write_text(json.dumps({"nanobanana2_api_key": "key"}))
     return tmp_path
 
@@ -95,7 +92,7 @@ def test_cleaned_script_reaches_the_tts(youtube):
     path = youtube.generate_script_to_speech(FakeTts())
 
     assert spoken == ["Don't stop, it's fine."]
-    assert os.path.dirname(path) == os.path.join(module.ROOT_DIR, ".mp")
+    assert os.path.dirname(path) == os.path.join(config.ROOT_DIR, ".mp")
 
 
 def test_script_and_prompts_come_from_the_scenes(youtube, monkeypatch):

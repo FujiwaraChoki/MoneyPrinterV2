@@ -114,7 +114,7 @@ def test_a_failing_job_is_reported_and_does_not_stop_the_others(project, add_due
 
 def test_the_reason_written_by_the_job_is_kept(project, add_due):
     code = (
-        "import sys; sys.path.insert(0, sys.argv[1]); import cache; cache.ROOT_DIR = sys.argv[2]\n"
+        "import sys; sys.path.insert(0, sys.argv[1]); import config, cache; config.ROOT_DIR = sys.argv[2]\n"
         "import schedules; id = schedules.list_schedules()[0]['id']\n"
         "schedules.update_schedule(id, last_status='failed: no Firefox'); sys.exit(1)"
     )
@@ -184,8 +184,8 @@ def test_a_job_cannot_take_input_meant_for_the_menu(project):
 OTHER_PROCESS = """
 import sys
 sys.path.insert(0, sys.argv[1])
-import cache, scheduler
-cache.ROOT_DIR = scheduler.ROOT_DIR = sys.argv[2]
+import cache, config, scheduler
+config.ROOT_DIR = scheduler.ROOT_DIR = sys.argv[2]
 scheduler.CHECK_INTERVAL_SECONDS = 0.02
 if sys.argv[3] == "work":
     with scheduler.exclusive_work():
@@ -344,8 +344,8 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 # So that Ctrl+C arrives, like in a real terminal
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 sys.path.insert(0, sys.argv[1])
-import cache, scheduler
-cache.ROOT_DIR = scheduler.ROOT_DIR = sys.argv[5]
+import cache, config, scheduler
+config.ROOT_DIR = scheduler.ROOT_DIR = sys.argv[5]
 job = [sys.executable, "-c", sys.argv[2], sys.argv[3]]
 scheduler._thread = threading.Thread(target=scheduler.run_job, args=("test", job), daemon=True)
 scheduler._thread.start()

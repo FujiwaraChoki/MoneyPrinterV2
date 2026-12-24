@@ -73,7 +73,6 @@ def server(tmp_path, monkeypatch):
         json.dumps({"headless": True, "verbose": False, "ollama_base_url": server.url})
     )
     monkeypatch.setattr(config, "ROOT_DIR", str(tmp_path))
-    monkeypatch.setattr(cache, "ROOT_DIR", str(tmp_path))
     monkeypatch.setattr(llm_provider, "_selected_model", "fake")
     monkeypatch.setattr(twitter_module, "TWITTER_COMPOSE_URL", f"{server.url}/compose/post")
     monkeypatch.setattr(AffiliateMarketing, "PRODUCT_TIMEOUT", 1)

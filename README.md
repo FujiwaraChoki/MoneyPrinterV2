@@ -28,6 +28,7 @@ MPV2 (MoneyPrinter Version 2) is, as the name suggests, the second version of th
 - **Sign in with ChatGPT**: scripts, titles and posts are written with the usage of your ChatGPT plan, without an API key
 - **Your choice of services**: ChatGPT, Ollama, OpenAI, OpenRouter, Groq or your own server for texts; Gemini, OpenAI-compatible servers or free Pexels photos for images; KittenTTS, Microsoft Edge or OpenAI-compatible voices
 - Cross-posting to TikTok and Instagram with [Post Bridge](docs/PostBridge.md)
+- A [hosted version](docs/Hosting.md) where people sign up and make Shorts in the browser, without installing anything: [mp.yves.computer](https://mp.yves.computer)
 - A [command line](docs/CLI.md) for your own scripts, and a [Docker image](docs/Docker.md)
 
 ![The home page of the dashboard](docs/repo/dashboard-home.png)
@@ -112,6 +113,7 @@ Language models invent facts sometimes, so check what a Short says before you pu
 | `python src/main.py` | The menu in the terminal, with all features |
 | `python src/cli.py --help` | Single [commands](docs/CLI.md) without questions |
 | `docker compose up -d` | The dashboard in a [container](docs/Docker.md) |
+| `python -m hosted serve` | A server on the internet where [many people can sign up](docs/Hosting.md) |
 
 ## Troubleshooting
 
@@ -129,6 +131,7 @@ For everything else, `python scripts/preflight_local.py` tells you what is missi
 - [Dashboard](docs/Dashboard.md)
 - [Command line](docs/CLI.md)
 - [Docker](docs/Docker.md)
+- [Hosting](docs/Hosting.md)
 - [YouTube Shorts](docs/YouTube.md)
 - [Twitter Bot](docs/TwitterBot.md)
 - [Affiliate Marketing](docs/AffiliateMarketing.md)

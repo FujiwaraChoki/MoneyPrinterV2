@@ -1,9 +1,10 @@
 // New Short: choose an account and a topic, then watch it being made.
 
-import { api, onJobs, state } from "../api.js";
+import { api, onFinished, onJobs, state } from "../api.js";
 import { loadChatGPT, planNote, usageButton } from "../chatgpt.js";
 import { busy, button, choices, field, fill, h, link, update } from "../dom.js";
 import { duration } from "../format.js";
+import { usageText } from "../hosted.js";
 import { cancelButton, describeJob, jobProgress, stageList } from "../jobs.js";
 
 // What the server calls a Short without a topic, see src/web/server.py
@@ -32,7 +33,7 @@ function resultPanel(job) {
         h("img", { src: `/media/${job.result.draft_id}/thumbnail`, alt: "" })),
       h("div", {},
         h("h2", { class: "result-title" }, job.result.title || job.label),
-        h("p", {}, `Made in ${duration(job.finished - job.started)}. Watch it, change the texts and publish it when you like it.`),
+        h("p", {}, `Made in ${duration(job.finished - job.started)}. Watch it, change the texts and ${state.hosted ? "download" : "publish"} it when you like it.`),
         link("Review the Short", `#/drafts/${job.result.draft_id}`, "primary")));
   }
 
@@ -121,7 +122,9 @@ export async function renderCreate(root, { signal }) {
       || (waiting.length === 0 ? jobs.find((job) => job.finished) : null);
 
     if (!current && waiting.length === 0) {
-      update(stage, h("p", { class: "stage-idle" }, "Usually ready in three to ten minutes. You can close this page meanwhile, only the terminal has to stay open."));
+      update(stage, h("p", { class: "stage-idle" }, state.hosted
+        ? "Usually ready in a few minutes. The server makes one Short after another, so it can take longer if others are waiting. You can close this page meanwhile."
+        : "Usually ready in three to ten minutes. You can close this page meanwhile, only the terminal has to stay open."));
       return;
     }
 
@@ -149,12 +152,22 @@ export async function renderCreate(root, { signal }) {
     }
   }
 
+  const usage = state.hosted && h("span", {});
+  async function showUsage() {
+    const next = await api("/api/usage").catch(() => null);
+    if (next) usage.textContent = usageText(next);
+  }
+  if (usage) {
+    showUsage();
+    onFinished(showUsage, signal);
+  }
+
   const live = h("p", { class: "visually-hidden", role: "status" });
   showAccount();
   showMode();
   showJobs();
   fill(root, h("header", { class: "page-head" }, h("h1", {}, "What should it be about?")), form,
-    h("div", { class: "composer-note" }, about, planNote(chatgpt)), problem, stage, live);
+    h("div", { class: "composer-note" }, about, planNote(chatgpt), usage), problem, stage, live);
 
   onJobs(showJobs, signal);
   const timer = setInterval(() => {

@@ -7,7 +7,7 @@ import re
 from uuid import uuid4
 
 from cache import add_account, get_account, get_accounts, update_account
-from config import get_firefox_profile_path
+from config import get_firefox_profile_path, is_hosted
 
 PLATFORMS = ("youtube", "twitter")
 
@@ -34,6 +34,21 @@ def _clean_path(path: str) -> str:
         path (str): The path, empty if there is none
     """
     return os.path.expanduser(path.strip().strip("\"'"))
+
+
+def get_optional_fields(platform: str) -> tuple[str, ...]:
+    """
+    Gets the fields an account may leave empty.
+
+    Args:
+        platform (str): "youtube" or "twitter"
+
+    Returns:
+        names (tuple[str, ...]): The names. The hosted version has no Firefox and never
+            needs a profile.
+    """
+    names = OPTIONAL_FIELDS[platform]
+    return (*names, "firefox_profile") if is_hosted() else names
 
 
 def get_default_firefox_profile() -> str:
@@ -140,7 +155,7 @@ def _clean_fields(platform: str, fields: dict) -> dict:
             raise ValueError(f"A {platform} account has no {name.replace('_', ' ')}.")
 
         value = value.strip()
-        is_optional = name in OPTIONAL_FIELDS[platform]
+        is_optional = name in get_optional_fields(platform)
         if name == "firefox_profile" and (value or not is_optional):
             value = check_firefox_profile(value)
         elif name == "channel_id":
@@ -164,7 +179,7 @@ def _remove_empty(platform: str, account: dict) -> None:
     Returns:
         None
     """
-    for name in OPTIONAL_FIELDS[platform]:
+    for name in get_optional_fields(platform):
         if not account.get(name):
             account.pop(name, None)
 

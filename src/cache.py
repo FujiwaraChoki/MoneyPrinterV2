@@ -6,7 +6,7 @@ import threading
 from contextlib import contextmanager
 from typing import Callable, List
 
-from config import ROOT_DIR
+from config import get_data_dir, is_hosted
 from locks import ProcessLock
 from status import warning
 
@@ -26,7 +26,7 @@ def get_cache_path() -> str:
     Returns:
         path (str): The path to the cache folder
     """
-    return os.path.join(ROOT_DIR, '.mp')
+    return os.path.join(get_data_dir(), '.mp')
 
 def get_afm_cache_path() -> str:
     """
@@ -244,6 +244,7 @@ def check_account(provider: str, account: dict) -> None:
     account["nickname"] = account.get("nickname") or account.get("id") or "unnamed"
     if provider == "youtube":
         account["language"] = account.get("language") or "English"
+    if provider == "youtube" or is_hosted():
         # Only needed to publish, see accounts.check_firefox_access()
         account["firefox_profile"] = account.get("firefox_profile") or ""
 

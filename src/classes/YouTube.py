@@ -12,9 +12,8 @@ from selenium.common.exceptions import WebDriverException
 
 from .Tts import TTS, check_tts_provider, find_locale
 from browser import BrowserError
-from cache import get_account, update_account
+from cache import get_account, get_cache_path, update_account
 from config import (
-    ROOT_DIR,
     get_assemblyai_api_key,
     get_caption_style,
     get_script_sentence_length,
@@ -231,7 +230,7 @@ class YouTube:
         Returns:
             path (str): Absolute path of a file that does not exist yet
         """
-        directory = os.path.join(ROOT_DIR, ".mp")
+        directory = get_cache_path()
         os.makedirs(directory, exist_ok=True)
 
         return os.path.join(directory, f"{get_temp_file_prefix()}{uuid4()}.{extension}")

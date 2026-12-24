@@ -90,7 +90,6 @@ def server(tmp_path, monkeypatch):
         )
     )
     monkeypatch.setattr(config, "ROOT_DIR", str(tmp_path))
-    monkeypatch.setattr(cache, "ROOT_DIR", str(tmp_path))
     monkeypatch.setattr(llm_provider, "_selected_model", "fake")
     yield server
     server.shutdown()

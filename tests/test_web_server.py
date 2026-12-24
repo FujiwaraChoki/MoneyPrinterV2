@@ -18,6 +18,7 @@ from test_web_support import ORIGIN, Browser, make_draft, running_server, use_pr
 
 import cache
 import chatgpt
+import config
 import drafts
 import schedules
 import scheduler
@@ -61,7 +62,13 @@ def test_the_page_works_without_other_servers(browser):
             assert response.status_code == 200
             if name.endswith((".js", ".css", ".html")):
                 addresses = set(re.findall(r"https?://[^\s\"'`)]+", response.text))
-                assert addresses <= {"http://www.w3.org/2000/svg", "https://studio.youtube.com"}
+                # Only links. The policy above keeps the page from loading anything from them.
+                assert addresses <= {
+                    "http://www.w3.org/2000/svg", "https://studio.youtube.com", "https://x.com/intent/post?text=${encodeURIComponent(text.value.trim(",
+                    "https://console.groq.com/keys", "https://platform.openai.com/api-keys",
+                    "https://openrouter.ai/settings/keys", "https://aistudio.google.com/apikey",
+                    "https://www.pexels.com/api/key/", "https://www.assemblyai.com/dashboard/api-keys",
+                }
                 assert "innerHTML" not in response.text and "insertAdjacentHTML" not in response.text
     assert browser.get("/js/app.js").headers["content-type"].startswith("text/javascript")
 
@@ -148,7 +155,7 @@ def test_every_route_that_changes_something_is_protected(browser):
 
 
 def cache_folder():
-    return Path(cache.ROOT_DIR)
+    return Path(config.ROOT_DIR)
 
 
 def list_routes(app):
@@ -185,7 +192,9 @@ def test_a_password_is_asked_for(tmp_path, monkeypatch):
     use_project(monkeypatch, tmp_path, dashboard_password=PASSWORD)
     browser = Browser()
 
-    assert browser.get("/api/session").json() == {"needs_login": True, "is_logged_in": False, "token": ""}
+    assert browser.get("/api/session").json() == {
+        "needs_login": True, "is_logged_in": False, "token": "", "hosted": None,
+    }
     assert browser.get("/").status_code == 200
     for path in ("/api/drafts", "/api/settings", "/api/events", "/media/x/video"):
         assert (browser.get(path).status_code, browser.get(path).json()["code"]) == (401, "login")

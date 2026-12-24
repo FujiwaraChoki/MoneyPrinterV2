@@ -1,0 +1,111 @@
+"""The hosted version in a real headless Firefox, from signing up to deleting the account."""
+import os
+import threading
+
+import pytest
+import uvicorn
+
+from test_hosted import PASSWORD, Inbox, finish  # noqa: F401
+from test_web_browser import Page, firefox  # noqa: F401
+from test_web_support import write_thumbnail
+
+import drafts
+import web.server
+
+from hosted.limits import Limits
+from hosted.server import HostedApp
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch, firefox, finish):  # noqa: F811
+    monkeypatch.setenv("MPV2_HOSTED", "1")
+    monkeypatch.delenv("MPV2_DATA_DIR", raising=False)
+    monkeypatch.setattr(drafts, "_create_thumbnail", write_thumbnail)
+    listener = web.server._open_socket("127.0.0.1", 0)
+    url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    inbox = Inbox()
+    app = HostedApp(Limits(public_url=url, data_dir=str(tmp_path / "data"), free_gigabytes=0, contact="hi@example.com"), inbox)
+    server = web.server._Server(uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=1, lifespan="off"))
+    app.workspaces.is_stopping = lambda: server.should_exit
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+    thread.start()
+    page = Page(firefox, url)
+    page.app, page.inbox = app, inbox
+    firefox.delete_all_cookies()
+    yield page
+    assert not page.firefox.execute_script("return window.violations || []")
+    # Close the stream of events
+    firefox.get("about:blank")
+    server.should_exit = True
+    thread.join(5)
+    listener.close()
+    app.workspaces.close_all(5)
+    app.store.close()
+
+
+def test_from_signing_up_to_leaving(site):
+    site.firefox.get("about:blank")
+    site.firefox.get(site.url)
+    site.wait_for("h1", "Turn a topic into a Short")
+    site.field("Email address").send_keys("ann@example.com")
+    site.click("Sign up", "button")
+    site.wait_for("h1", "Check your inbox")
+
+    link = next(word for word in site.inbox.mails[-1][2].split() if word.startswith(site.url))
+    site.open(link.split("#/")[1])
+    site.field("Password").send_keys(PASSWORD)
+    site.click("Save and continue")
+    site.wait_for("h1", "Make your first Short")
+    # The link must not stay in the address bar
+    assert site.firefox.current_url.endswith("#/home")
+    nav = site.find("nav")[0].text
+    assert "Schedules" not in nav and "Accounts" in nav
+    text = site.find("main")[0].text
+    assert "ChatGPT" not in text and "terminal" not in text and "Firefox" not in text
+
+    site.click("Enter a key", "a")
+    site.wait_for("h1", "Settings")
+    text = site.find("main")[0].text
+    assert "ann@example.com" in text and "0 of 3 Shorts made today" in site.wait_for("section", "0 of 3 Shorts made today").text
+    assert "Check setup" not in text and "ChatGPT" not in text and "Ollama" not in text
+
+    site.open("accounts")
+    site.click("Add an account", "main button")
+    site.click("Continue", "dialog button")
+    dialog = site.wait_for("dialog", "What is the channel about?")
+    assert "Firefox" not in dialog.text
+    site.field("Name").send_keys("Cats daily")
+    site.field("What is the channel about?").send_keys("Cats")
+    site.click("", "dialog button[type=submit]")
+    site.wait_for("h3", "Cats daily")
+
+    site.open("new")
+    site.firefox.find_element("css selector", ".composer textarea").send_keys("Why cats sleep")
+    site.click("", ".composer .button-primary")
+    site.wait_for(".result-title", "Why cats sleep")
+    site.click("Review the Short")
+    site.wait_for("h2", "Ready to upload")
+    assert site.find("a", "Download the video") and not site.find("button", "Publish")
+    site.wait_for("p", "Deleted here on")
+
+    user = site.app.store.find_user("ann@example.com")
+    folder = site.app.workspaces.server.get_folder(user["id"])
+    site.open("settings")
+    site.click("Delete account")
+    site.wait_for("dialog", "Delete your account?")
+    site.field("Your password").send_keys(PASSWORD)
+    site.click("Delete everything")
+    site.wait_for("h1", "Turn a topic into a Short")
+    assert not os.path.exists(folder)
+
+
+def test_logging_in_with_a_wrong_password(site):
+    site.open("login")
+    site.field("Email address").send_keys("ann@example.com")
+    site.field("Password").send_keys("wrong password")
+    site.click("Log in", "button")
+    assert site.wait_for(".form-error").text
+    site.click("What is stored")
+    site.wait_for("h1", "What is stored")
+    site.click("Back")
+    site.wait_for("h1", "Log in")

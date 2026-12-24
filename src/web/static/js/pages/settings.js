@@ -2,12 +2,23 @@
 
 import { api, state } from "../api.js";
 import { chatgptPanel, loadChatGPT } from "../chatgpt.js";
-import { busy, button, choices, confirm, field, fill, h, icon, toast } from "../dom.js";
+import { busy, button, choices, confirm, externalLink, field, fill, h, icon, toast } from "../dom.js";
 import { THEMES, getTheme, setTheme } from "../format.js";
+import { accountSection } from "../hosted.js";
+
+// Where people get a key they do not have yet
+const KEY_PAGES = {
+  groq_api_key: "https://console.groq.com/keys",
+  openai_api_key: "https://platform.openai.com/api-keys",
+  openrouter_api_key: "https://openrouter.ai/settings/keys",
+  nanobanana2_api_key: "https://aistudio.google.com/apikey",
+  pexels_api_key: "https://www.pexels.com/api/key/",
+  assembly_ai_api_key: "https://www.assemblyai.com/dashboard/api-keys",
+};
 
 const CHECK_LABELS = { ok: "Works", warn: "Look at this", fail: "Fix this" };
 
-export async function renderSettings(root, { signal, onLeave }) {
+export async function renderSettings(root, { signal, onLeave, parameter }) {
   const [settings, profiles, chatgpt] = await Promise.all([api("/api/settings"), api("/api/profiles"), loadChatGPT()]);
   const saved = new Map();
   const changes = new Map();
@@ -50,11 +61,12 @@ export async function renderSettings(root, { signal, onLeave }) {
   function secretControl(entry) {
     const input = h("input", { type: "password", autocomplete: "new-password", spellcheck: "false", placeholder: entry.is_set ? "Enter a new one to replace it" : "Not set", oninput: () => change(entry.key, input.value.trim() || null) });
     const remove = entry.is_set && button("Remove", { kind: "quiet-danger", onclick: () => { input.value = ""; input.placeholder = "Will be removed"; change(entry.key, ""); } });
+    const page = !entry.is_set && !entry.environment && KEY_PAGES[entry.key];
     let status = "";
     if (entry.is_set) status = "A key is saved. It cannot be shown again.";
     else if (entry.environment) status = `Uses the environment variable ${entry.environment}.`;
     if (entry.key === "dashboard_password" && entry.is_set) status = "A password is set.";
-    return { control: input, extra: remove, status };
+    return { control: input, extra: remove || (page && externalLink("Get a key", page, "quiet")), status };
   }
 
   function control(entry) {
@@ -113,7 +125,7 @@ export async function renderSettings(root, { signal, onLeave }) {
     elements.clear();
     fill(groupsArea, settings.groups.filter((group) => group.fields.length > 0).map((group) => h("section", { class: "settings-group", id: `group-${group.id}`, "aria-labelledby": `title-${group.id}` },
       h("div", { class: "settings-title" }, h("h2", { id: `title-${group.id}`, tabindex: "-1" }, group.title), group.help && h("p", {}, group.help)),
-      h("div", { class: "card settings-fields" }, group.id === "writing" && account, group.fields.map((entry) => {
+      h("div", { class: "card settings-fields" }, group.id === "writing" && !state.hosted && account, group.fields.map((entry) => {
         const row = settingRow(entry);
         elements.set(entry.key, row);
         return row;
@@ -121,7 +133,8 @@ export async function renderSettings(root, { signal, onLeave }) {
       group.id === "app" && h("div", { class: "field setting-plain" }, choices("Theme of this browser", "theme",
         Object.entries(THEMES).map(([value, label]) => ({ value, label })), getTheme(), setTheme)),
       group.id === "app" && state.needsLogin && h("p", { class: "field setting-plain" },
-        button("Log out", { onclick: () => window.dispatchEvent(new CustomEvent("mpv2-logout")) }))))));
+        button("Log out", { onclick: () => window.dispatchEvent(new CustomEvent("mpv2-logout")) }))))),
+    state.hosted && accountSection());
     showVisible();
   }
 
@@ -171,7 +184,7 @@ export async function renderSettings(root, { signal, onLeave }) {
         h("div", {}, h("p", {}, result.text), settingButton(result.setting))))));
   }
 
-  const account = chatgptPanel(chatgpt, { signal, onChange: takeAccount });
+  const account = !state.hosted && chatgptPanel(chatgpt, { signal, onChange: takeAccount });
 
   /** Signing in selects ChatGPT as the service. Other changes on the page are kept. */
   async function takeAccount() {
@@ -185,14 +198,20 @@ export async function renderSettings(root, { signal, onLeave }) {
 
   show();
   fill(root,
-    h("header", { class: "page-head" }, h("h1", {}, "Settings"), checkButton),
+    h("header", { class: "page-head" }, h("h1", {}, "Settings"), !state.hosted && checkButton),
     settings.problem && h("div", { class: "problem", role: "alert" }, h("h2", {}, "config.json cannot be used"), h("p", {}, settings.problem)),
     checkArea,
     h("div", { class: "settings-columns" },
-      h("nav", { class: "settings-nav", "aria-label": "Sections" }, h("ul", {}, settings.groups.filter((group) => group.fields.length > 0).map((group) => h("li", {},
+      h("nav", { class: "settings-nav", "aria-label": "Sections" }, h("ul", {}, [...settings.groups.filter((group) => group.fields.length > 0), state.hosted && { id: "account", title: "Account" }].filter(Boolean).map((group) => h("li", {},
         h("button", { type: "button", onclick: () => { const title = document.getElementById(`title-${group.id}`); title.scrollIntoView({ block: "start" }); title.focus({ preventScroll: true }); } }, group.title))))),
       groupsArea),
     modelList, saveBar);
+
+  // A link can lead to a section, once the page is on the screen
+  if (parameter) requestAnimationFrame(() => setTimeout(() => {
+    document.getElementById(`title-${parameter}`)?.scrollIntoView({ block: "start" });
+    document.querySelector(`#group-${CSS.escape(parameter)} input[type=password]:not([hidden] *)`)?.focus({ preventScroll: true });
+  }));
 
   onLeave(async () => changes.size === 0 || confirm({
     title: "Leave without saving?", body: h("p", {}, "Your changes to the settings are not saved yet."), action: "Discard changes", cancel: "Stay here",

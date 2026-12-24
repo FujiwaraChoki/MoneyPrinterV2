@@ -243,8 +243,7 @@ def _configure(root, **values):
 
 @pytest.fixture
 def youtube(tmp_path, monkeypatch, studio, firefoxes):
-    for target in (config, cache):
-        monkeypatch.setattr(target, "ROOT_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "ROOT_DIR", str(tmp_path))
     (tmp_path / "profile").mkdir()
     _configure(tmp_path, is_for_kids=False)
     (tmp_path / "video.mp4").write_bytes(b"0" * 1000)

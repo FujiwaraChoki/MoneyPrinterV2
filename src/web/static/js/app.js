@@ -3,6 +3,7 @@
 import { activeJobs, api, connect, disconnect, loadSession, login, onConnection, onFinished, onJobs, state } from "./api.js";
 import { busy, button, field, fill, h, icon, link, toast, update } from "./dom.js";
 import { THEMES, getTheme, setTheme } from "./format.js";
+import { isOutside, showOutside } from "./hosted.js";
 import { jobProgress } from "./jobs.js";
 import { renderAccounts } from "./pages/accounts.js";
 import { renderCreate } from "./pages/create.js";
@@ -17,7 +18,7 @@ const PAGES = [
   { path: "new", label: "New Short", short: "New", icon: "create", render: renderCreate, class: "nav-new" },
   { path: "posts", label: "Posts", icon: "posts", render: renderPosts },
   { path: "accounts", label: "Accounts", icon: "accounts", render: renderAccounts },
-  { path: "schedules", label: "Schedules", icon: "schedules", render: renderSchedules },
+  { path: "schedules", label: "Schedules", icon: "schedules", render: renderSchedules, isLocal: true },
   { path: "settings", label: "Settings", icon: "settings", render: renderSettings },
 ];
 
@@ -50,14 +51,16 @@ function buildFrame() {
   running = h("div", { class: "nav-running" });
   const offline = h("p", { class: "offline", role: "alert", hidden: state.isOnline },
     icon("warning"),
-    h("span", {}, "The dashboard has stopped. Start it again in the terminal, this page then continues by itself."));
+    h("span", {}, state.hosted
+      ? "There is no connection to the server. This page continues by itself."
+      : "The dashboard has stopped. Start it again in the terminal, this page then continues by itself."));
   onConnection((isOnline) => { offline.hidden = isOnline; });
 
   fill(app,
     h("nav", { class: "nav", "aria-label": "Main" },
       h("a", { class: "brand", href: "#/home", "aria-label": "MoneyPrinter, home" },
         icon("brand"), h("span", {}, "MoneyPrinter")),
-      h("ul", {}, PAGES.map((entry) => h("li", { class: entry.class },
+      h("ul", {}, PAGES.filter((entry) => !(state.hosted && entry.isLocal)).map((entry) => h("li", { class: entry.class },
         h("a", { href: `#/${entry.path}`, dataset: { path: entry.path } },
           icon(entry.icon),
           h("span", { class: "nav-label" }, entry.label),
@@ -80,12 +83,26 @@ async function logOut() {
   showLogin();
 }
 
-function showLogin() {
+/** Leaves the frame with the navigation. */
+function leaveFrame() {
   disconnect();
   page?.controller.abort();
   page = null;
   main = null;
+  running = null;
   document.querySelector("dialog[open]")?.close();
+}
+
+function showLogin() {
+  leaveFrame();
+  if (state.hosted) {
+    // Never what the last user of this browser did
+    state.jobs = [];
+    state.hasJobs = false;
+    sessionStorage.clear();
+    showOutside(app, isOutside(location.hash) ? location.hash : "#/login", start);
+    return;
+  }
   document.title = "Log in - MoneyPrinter";
 
   const password = h("input", { type: "password", name: "password", autocomplete: "current-password", required: true });
@@ -125,11 +142,20 @@ function showRunning() {
 }
 
 async function route() {
-  if (!main) return;
   const hash = location.hash || "#/home";
+  if (!main) {
+    // Between the pages without navigation, or back from one of them
+    if (state.hosted) start();
+    return;
+  }
 
   if (page?.leave && hash !== currentHash && !(await page.leave())) {
     history.replaceState(null, "", currentHash);
+    return;
+  }
+  if (state.hosted && isOutside(hash)) {
+    leaveFrame();
+    showOutside(app, hash, start);
     return;
   }
   currentHash = hash;
@@ -203,8 +229,14 @@ async function start() {
     return;
   }
 
+  if (state.hosted && isOutside(location.hash)) {
+    showOutside(app, location.hash, start);
+    return;
+  }
   if (!session.is_logged_in) {
-    showLogin();
+    // Somebody who opens the address for the first time wants to know what this is
+    if (state.hosted && !location.hash) showOutside(app, "#/signup", start);
+    else showLogin();
     return;
   }
   buildFrame();

@@ -16,7 +16,6 @@ import soundfile as sf
 from api_client import ApiError, send_request
 from config import (
     OPENAI_BASE_URL,
-    ROOT_DIR,
     get_edge_tts_voice,
     get_openai_tts_api_key,
     get_openai_tts_base_url,
@@ -723,9 +722,7 @@ class TTS:
             raise TTSError(f"{label} returned something else than audio: {e}") from e
         return audio.mean(axis=1), sample_rate
 
-    def synthesize(
-        self, text: str, output_file: str = os.path.join(ROOT_DIR, ".mp", "audio.wav")
-    ) -> str:
+    def synthesize(self, text: str, output_file: str) -> str:
         """
         Converts text to speech. Afterwards, last_words contains the times of the words
         if the engine reports them, otherwise None.

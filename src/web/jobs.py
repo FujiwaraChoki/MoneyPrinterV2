@@ -3,6 +3,7 @@ Runs the slow work of the dashboard (generating and publishing) in one backgroun
 thread, one job after another. Jobs belong to the server and not to a page, so they
 survive a reload of the browser.
 """
+import contextvars
 import functools
 import threading
 import time
@@ -137,7 +138,11 @@ class JobQueue:
             self._notify()
 
             if self._thread is None:
-                self._thread = threading.Thread(target=self._work, name="dashboard-jobs", daemon=True)
+                # The hosted version keeps the user of the request in the context
+                self._thread = threading.Thread(
+                    target=contextvars.copy_context().run, args=(self._work,),
+                    name="dashboard-jobs", daemon=True,
+                )
                 self._thread.start()
 
             return job.as_dict()

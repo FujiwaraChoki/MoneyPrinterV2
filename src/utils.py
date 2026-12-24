@@ -6,7 +6,7 @@ import time
 import zipfile
 import requests
 
-from config import ROOT_DIR, get_verbose, get_zip_url
+from config import get_data_dir, get_verbose, get_zip_url
 from status import info, success, warning
 
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")
@@ -50,7 +50,7 @@ def rem_temp_files() -> None:
         None
     """
     # Path to the `.mp` directory
-    mp_dir = os.path.join(ROOT_DIR, ".mp")
+    mp_dir = os.path.join(get_data_dir(), ".mp")
 
     if not os.path.isdir(mp_dir):
         return
@@ -104,7 +104,7 @@ def _find_songs() -> list[str]:
     """
     return [
         os.path.join(directory, name)
-        for directory, _, names in os.walk(os.path.join(ROOT_DIR, "Songs"))
+        for directory, _, names in os.walk(os.path.join(get_data_dir(), "Songs"))
         for name in names
         if _is_audio_file(name)
     ]
@@ -162,7 +162,7 @@ def fetch_songs() -> None:
     Returns:
         None
     """
-    files_dir = os.path.join(ROOT_DIR, "Songs")
+    files_dir = os.path.join(get_data_dir(), "Songs")
     download_url = get_zip_url().strip()
 
     try:

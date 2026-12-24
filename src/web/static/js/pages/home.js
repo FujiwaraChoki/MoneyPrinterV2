@@ -1,9 +1,10 @@
 // Home: the drafts, what is running and what runs next.
 
-import { activeJobs, api, onFinished, onJobs } from "../api.js";
+import { activeJobs, api, onFinished, onJobs, state } from "../api.js";
 import { chatgptPanel, loadChatGPT } from "../chatgpt.js";
 import { fill, h, icon, link, update } from "../dom.js";
 import { PLATFORMS, plural, until, when } from "../format.js";
+import { firstKeys } from "../hosted.js";
 import { cancelButton, describeJob, jobKind, jobProgress } from "../jobs.js";
 
 const FILTERS = [
@@ -51,7 +52,7 @@ function draftCard(draft) {
   return h("li", {}, card);
 }
 
-function firstSteps(accounts, chatgpt, signal, onChange) {
+function firstSteps(accounts, chatgpt, settings, signal, onChange) {
   const hasAccount = accounts.some((account) => account.platform === "youtube");
   const step = (isDone, title, text, action) => h("li", { class: isDone ? "is-done" : "" },
     h("span", { class: "step-mark" }, isDone && icon("check")),
@@ -60,17 +61,26 @@ function firstSteps(accounts, chatgpt, signal, onChange) {
   return h("section", { class: "first-steps" },
     h("h1", {}, "Make your first Short"),
     h("p", { class: "lead" }, "MoneyPrinter writes, illustrates and narrates vertical videos. Nothing goes online before you have watched it."),
-    h("ol", {},
+    h("ol", {}, state.hosted ? firstServices(step, firstKeys(settings)) : [
       step(chatgpt.is_used, "Choose who writes", chatgpt.is_used
         ? "Your ChatGPT plan writes the texts."
         : "Use your ChatGPT plan, or a free model on this computer.",
       h("div", { class: "actions" }, chatgptPanel(chatgpt, { signal, onChange, isCompact: true, others: [link("Other services", "#/settings", "quiet")] }))),
       step(false, "Choose who draws", "Images come from Gemini, OpenAI or free Pexels photos. Each needs its own key.",
-        h("div", { class: "actions" }, link("Open settings", "#/settings"))),
-      step(hasAccount, "Add a YouTube account", "It says what your channel is about. The Firefox profile to publish with can wait.",
+        h("div", { class: "actions" }, link("Open settings", "#/settings")))],
+      step(hasAccount, "Add a YouTube account", `It says what your channel is about. ${state.hosted ? "MoneyPrinter does not log in to it." : "The Firefox profile to publish with can wait."}`,
         h("div", { class: "actions" }, link("Add an account", "#/accounts"))),
       step(false, "Write a topic", "Or let it pick one. A few minutes later, the Short waits here for your review.",
         h("div", { class: "actions" }, link("New Short", "#/new", hasAccount ? "primary" : "plain")))));
+}
+
+/** The first two steps in the hosted version, which cannot use a ChatGPT plan or a local model. */
+function firstServices(step, { canWrite, canDraw }) {
+  const open = (group) => h("div", { class: "actions" }, link("Enter a key", `#/settings/${group}`, "plain"));
+  return [
+    step(canWrite, "Connect a service for texts", "It writes the script. Groq is selected and has free keys, OpenAI and OpenRouter work too.", open("writing")),
+    step(canDraw, "Connect a service for images", "Pexels is selected, its stock photos are free. Gemini and OpenAI draw new images and cost money.", open("images")),
+  ];
 }
 
 function runningPanel(jobs, status) {
@@ -102,13 +112,18 @@ function schedulePanel(schedules, status) {
 
 function headline(drafts) {
   const open = drafts.filter(FILTERS[0].matches).length;
+  if (state.hosted) return "Your Shorts";
   if (open > 0) return `${plural(open, "Short", "Shorts")} to review`;
   return "Everything is reviewed";
 }
 
+const load = () => Promise.all([
+  api("/api/drafts"), state.hosted ? [] : api("/api/schedules"), api("/api/accounts"), state.hosted ? {} : api("/api/status"),
+]);
+
 export async function renderHome(root, { signal, setTitle }) {
-  let [drafts, schedules, accounts, status, chatgpt] = await Promise.all([
-    api("/api/drafts"), api("/api/schedules"), api("/api/accounts"), api("/api/status"), loadChatGPT(),
+  let [[drafts, schedules, accounts, status], chatgpt, settings] = await Promise.all([
+    load(), loadChatGPT(), state.hosted && api("/api/settings"),
   ]);
 
   const list = h("div");
@@ -128,16 +143,16 @@ export async function renderHome(root, { signal, setTitle }) {
 
   function showDrafts() {
     if (drafts.length === 0) {
-      fill(root, activity, firstSteps(accounts, chatgpt, signal, (next) => { chatgpt = next; showDrafts(); }));
+      fill(root, activity, firstSteps(accounts, chatgpt, settings, signal, (next) => { chatgpt = next; showDrafts(); }));
       return;
     }
-    const shown = drafts.filter(FILTERS.find((entry) => entry.value === filter).matches);
+    const shown = state.hosted ? drafts : drafts.filter(FILTERS.find((entry) => entry.value === filter).matches);
     fill(list, shown.length > 0
       ? h("ul", { class: "draft-grid" }, shown.map(draftCard))
       : h("div", { class: "empty" }, h("p", {}, filter === "open"
         ? "You have looked at everything. Make another Short, or let a schedule do it."
         : "Nothing is published yet. Open a draft, watch it and press Publish.")));
-    fill(root, h("header", { class: "page-head" }, h("h1", {}, headline(drafts)), tabs()), activity, list);
+    fill(root, h("header", { class: "page-head" }, h("h1", {}, headline(drafts)), !state.hosted && tabs()), activity, list);
   }
 
   function showSide() {
@@ -146,9 +161,7 @@ export async function renderHome(root, { signal, setTitle }) {
 
   async function refresh() {
     try {
-      [drafts, schedules, accounts, status] = await Promise.all([
-        api("/api/drafts"), api("/api/schedules"), api("/api/accounts"), api("/api/status"),
-      ]);
+      [drafts, schedules, accounts, status] = await load();
     } catch {
       // The frame already shows that the server is gone
       return;
@@ -173,7 +186,7 @@ export async function renderHome(root, { signal, setTitle }) {
     const isUsed = () => root.contains(document.activeElement);
     let next;
     try {
-      next = await Promise.all([api("/api/drafts"), api("/api/schedules"), api("/api/accounts"), api("/api/status")]);
+      next = await load();
     } catch {
       return;
     }

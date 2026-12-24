@@ -19,7 +19,7 @@ import utils
 
 def use_folder(monkeypatch, folder, **settings):
     """Makes the app use another folder than the project itself."""
-    for module in (config, cache, drafts, scheduler, utils):
+    for module in (config, scheduler):
         monkeypatch.setattr(module, "ROOT_DIR", str(folder))
     monkeypatch.setattr(llm_provider, "_selected_model", None)
     # Never the Ollama of the developer

@@ -1,6 +1,6 @@
 // Accounts: add, edit and remove the accounts of both platforms.
 
-import { api } from "../api.js";
+import { api, state } from "../api.js";
 import { busy, button, choices, confirm, field, fill, h, icon, openDialog, toast } from "../dom.js";
 import { plural } from "../format.js";
 
@@ -29,7 +29,7 @@ function accountForm({ account, platform, profiles, defaultProfile, onSaved, clo
   const channel = h("input", { type: "text", value: account?.channel_id || "", maxlength: 300, placeholder: "UC...", autocomplete: "off", spellcheck: "false" });
   // A profile on a drive that is not connected right now is not in the list
   const isProfileGone = Boolean(account?.profile_id) && !profiles.some((entry) => entry.id === account.profile_id);
-  const [profile, profileHelp] = profileField(profiles, account ? (isProfileGone ? "" : account.profile_id) : defaultProfile, !isYoutube);
+  const [profile, profileHelp] = profileField(profiles, account ? (isProfileGone ? "" : account.profile_id) : defaultProfile, !isYoutube && !state.hosted);
   const problem = h("p", { class: "form-error", role: "alert" });
   const submit = button(account ? "Save" : "Add the account", { kind: "primary", type: "submit" });
 
@@ -59,7 +59,7 @@ function accountForm({ account, platform, profiles, defaultProfile, onSaved, clo
     field("Voice and style", persona, { optional: true, help: "How texts should sound. Used for every script and title." }),
     isYoutube && field("Language", language),
     isYoutube && h("datalist", { id: "languages" }, LANGUAGES.map((name) => h("option", { value: name }))),
-    field("Firefox profile", profile, { help: profileHelp }),
+    !state.hosted && field("Firefox profile", profile, { help: profileHelp }),
     isYoutube && field("Channel ID", channel, { optional: true, help: "Only if the Google account has several channels. A link to the channel works too." }),
     problem),
   h("footer", { class: "dialog-actions" }, button("Cancel", { onclick: close }), submit));
@@ -96,7 +96,7 @@ export async function renderAccounts(root, { signal }) {
   async function remove(account, element) {
     const isSure = await confirm({
       title: `Remove ${account.nickname}?`,
-      body: h("p", {}, "This removes the account and its schedules from MoneyPrinter. The account itself, its videos and your drafts stay."),
+      body: h("p", {}, `This removes the account ${state.hosted ? "" : "and its schedules "}from MoneyPrinter. The account itself, its videos and your drafts stay.`),
       action: "Remove",
     });
     if (!isSure) return;
@@ -117,7 +117,7 @@ export async function renderAccounts(root, { signal }) {
         account.persona && h("p", { class: "persona" }, account.persona),
         account.problem && h("p", { class: "row-problem" }, icon("warning"), account.problem),
         account.publish_problem && h("p", { class: "row-note" }, account.publish_problem),
-        h("p", { class: "meta" }, [`${count} published`, account.language, account.profile_name && `Firefox profile ${account.profile_name}`, account.channel_id]
+        h("p", { class: "meta" }, [!state.hosted && `${count} published`, account.language, account.profile_name && `Firefox profile ${account.profile_name}`, account.channel_id]
           .filter(Boolean).map((fact) => h("span", {}, fact)))),
       h("div", { class: "row-actions" }, button("Edit", { kind: "quiet", onclick: () => edit(account, account.platform) }), removeButton));
   }
@@ -126,7 +126,9 @@ export async function renderAccounts(root, { signal }) {
     if (accounts.length === 0) {
       fill(list, h("div", { class: "empty" },
         h("h2", {}, "No accounts yet"),
-        h("p", {}, "An account describes a YouTube channel or an X profile: what it is about, how it sounds, and which Firefox profile is logged in to it. To make drafts for YouTube, you do not need a Firefox profile."),
+        h("p", {}, state.hosted
+          ? "An account describes a YouTube channel or an X profile: what it is about, in which language, and how it sounds. MoneyPrinter does not log in to it."
+          : "An account describes a YouTube channel or an X profile: what it is about, how it sounds, and which Firefox profile is logged in to it. To make drafts for YouTube, you do not need a Firefox profile."),
         button("Add an account", { kind: "primary", onclick: add })));
       return;
     }

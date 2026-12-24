@@ -3,6 +3,7 @@
 import { api, onFinished, onJobs, state } from "../api.js";
 import { busy, button, choices, confirm, field, fill, h, icon, link, toast, update as updateIn } from "../dom.js";
 import { VISIBILITIES, when } from "../format.js";
+import { youtubeStudio } from "../hosted.js";
 import { cancelButton, describeJob } from "../jobs.js";
 
 const LIMITS = { title: 100, description: 5000, tags: 500 };
@@ -108,7 +109,7 @@ export async function renderDraft(root, { signal, parameter: id, setTitle, onLea
       title: "Delete this draft?",
       body: h("p", {}, draft.status === "published"
         ? "This deletes the video from this computer. It stays on YouTube."
-        : "The video and its texts are deleted from this computer. You cannot get them back."),
+        : "The video and its texts are deleted. You cannot get them back."),
       action: "Delete",
     });
     if (!isSure) return;
@@ -123,8 +124,24 @@ export async function renderDraft(root, { signal, parameter: id, setTitle, onLea
   function showPublish() {
     const job = state.jobs.find((entry) => entry.draft_id === draft.id && !entry.finished);
     const deleteButton = button("Delete", { kind: "quiet-danger", onclick: () => remove(deleteButton) });
-    const download = h("a", { class: "button button-plain", href: `/media/${draft.id}/video`, download: `${draft.title.replace(/[^\p{L}\p{N} -]/gu, "").trim() || "short"}.mp4` }, h("span", {}, "Download"));
+    const download = h("a", { class: `button button-${state.hosted ? "primary" : "plain"}`, href: `/media/${draft.id}/video`, download: `${draft.title.replace(/[^\p{L}\p{N} -]/gu, "").trim() || "short"}.mp4` }, h("span", {}, state.hosted ? "Download the video" : "Download"));
     const facts = h("p", { class: "meta" }, `${draft.account_nickname} · ${when(draft.created)}`);
+
+    if (state.hosted) {
+      const end = new Date(draft.created).getTime() / 1000 + state.hosted.days_kept * 86400;
+      const copy = (label, name) => button(`Copy ${label}`, { onclick: async () => {
+        if (isDirty()) await save();
+        await navigator.clipboard.writeText(draft[name]);
+        toast("Copied.");
+      } });
+      fill(publishArea, h("h2", {}, "Ready to upload"),
+        h("p", { class: "help" }, "Download the video, then upload it to YouTube, TikTok or Instagram with these texts."),
+        download,
+        h("div", { class: "publish-copy" }, copy("title", "title"), copy("description", "description")),
+        h("p", { class: "meta" }, `Deleted here on ${when(end)}`), facts,
+        h("p", { class: "actions" }, youtubeStudio(), deleteButton));
+      return;
+    }
 
     if (job || draft.status === "publishing" || draft.is_busy) {
       updateIn(publishArea, h("h2", { "data-key": "publishing" }, "Publishing"),

@@ -5,6 +5,10 @@ import tempfile
 import threading
 import time
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Iterator
+
 from termcolor import colored
 
 from locks import ProcessLock
@@ -113,6 +117,58 @@ _cache: tuple[tuple, dict] | None = None
 
 _save_lock = threading.Lock()
 
+# The folder of the user a request of the hosted version belongs to, see src/hosted/
+_data_dir: ContextVar[str] = ContextVar("data_dir", default="")
+
+
+def is_hosted() -> bool:
+    """
+    Checks if this is the hosted version, which many people use. It has no Firefox, and
+    nobody may choose what the server connects to.
+
+    Returns:
+        is_hosted (bool): True if MPV2_HOSTED is 1
+    """
+    return os.environ.get("MPV2_HOSTED") == "1"
+
+
+def get_data_dir() -> str:
+    """
+    Gets the folder with config.json, .mp, output and Songs.
+
+    Returns:
+        path (str): The project folder. In the hosted version the one of the current user.
+
+    Raises:
+        ConfigError: If there is no current user in the hosted version. Files of all users
+            must never end up in one folder.
+    """
+    path = _data_dir.get() or os.environ.get("MPV2_DATA_DIR", "")
+    if path:
+        return path
+    if is_hosted():
+        raise ConfigError("No user is selected.")
+    return ROOT_DIR
+
+
+@contextmanager
+def use_data_dir(path: str) -> Iterator[None]:
+    """
+    Works with the files of one user of the hosted version. Only applies to the current
+    thread or request.
+
+    Args:
+        path (str): The folder of the user
+
+    Returns:
+        None
+    """
+    token = _data_dir.set(path)
+    try:
+        yield
+    finally:
+        _data_dir.reset(token)
+
 
 def load_config() -> dict:
     """
@@ -126,7 +182,7 @@ def load_config() -> dict:
     """
     global _cache
 
-    path = os.path.join(ROOT_DIR, "config.json")
+    path = os.path.join(get_data_dir(), "config.json")
 
     try:
         stat = os.stat(path)
@@ -256,7 +312,7 @@ def save_config(updates: dict) -> None:
         ConfigError: If config.json is missing or invalid (it is not changed then), or
             cannot be written
     """
-    process_lock = ProcessLock(os.path.join(ROOT_DIR, ".mp", "config.json.lock"))
+    process_lock = ProcessLock(os.path.join(get_data_dir(), ".mp", "config.json.lock"))
 
     try:
         with _save_lock:
@@ -266,13 +322,13 @@ def save_config(updates: dict) -> None:
                 _merge(config, updates)
                 content = json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False)
                 # config.json may be a link, which has to stay one
-                path = os.path.realpath(os.path.join(ROOT_DIR, "config.json"))
+                path = os.path.realpath(os.path.join(get_data_dir(), "config.json"))
                 _replace_file(path, f"{content}\n")
             finally:
                 process_lock.release()
     except OSError as err:
         raise ConfigError(
-            f"Could not save the settings to config.json in {ROOT_DIR}: {err.strerror}"
+            f"Could not save the settings to config.json in {get_data_dir()}: {err.strerror}"
         ) from err
 
 
@@ -337,6 +393,9 @@ def _get_api_key(key: str, *variables: str) -> str:
     Returns:
         api_key (str): The API key, empty if there is none
     """
+    if is_hosted():
+        # Never the key of the operator for the work of somebody else
+        variables = ()
     candidates = [str(_get(key)), *(os.environ.get(name, "") for name in variables)]
     return next((value.strip() for value in candidates if value.strip()), "")
 
@@ -367,7 +426,7 @@ def assert_folder_structure() -> None:
         None
     """
     # Create the .mp folder
-    mp_dir = os.path.join(ROOT_DIR, ".mp")
+    mp_dir = os.path.join(get_data_dir(), ".mp")
     if not os.path.exists(mp_dir):
         if get_verbose():
             print(colored(f"=> Creating .mp folder at {mp_dir}", "green"))
@@ -380,7 +439,7 @@ def get_first_time_running() -> bool:
     Returns:
         exists (bool): True if the program is running for the first time, False otherwise
     """
-    return not os.path.exists(os.path.join(ROOT_DIR, ".mp"))
+    return not os.path.exists(os.path.join(get_data_dir(), ".mp"))
 
 def get_email_credentials() -> dict:
     """

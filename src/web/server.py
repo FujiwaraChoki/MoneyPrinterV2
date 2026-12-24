@@ -29,7 +29,7 @@ import scheduler
 import schedules
 
 from cache import get_account, get_accounts
-from config import ConfigError, get_llm_provider
+from config import ConfigError, get_llm_provider, is_hosted
 from status import info, success, warning
 from web import account_forms, settings
 from web.jobs import Job, JobError, JobQueue
@@ -39,7 +39,6 @@ from web.security import (
     Access,
     Guard,
     Refused,
-    get_cookie_name,
     is_local_host,
 )
 
@@ -170,6 +169,59 @@ class Dashboard:
 
         return self._last_password
 
+    def describe_session(self) -> dict:
+        """
+        Gets what the page needs to know about where it runs.
+
+        Returns:
+            session (dict): "hosted", which is only set in the hosted version
+        """
+        return {"hosted": None}
+
+    def check_new_account(self) -> None:
+        """
+        Checks that another account may be added. The hosted version has limits.
+        """
+
+    def check_new_short(self) -> None:
+        """
+        Checks that another Short may be made. The hosted version has limits.
+        """
+
+    def check_new_post(self) -> None:
+        """
+        Checks that another post may be written. The hosted version has limits.
+        """
+
+    def create_short(self, account_id: str, topic: str | None, report: Callable[..., None]) -> dict:
+        """
+        Makes a Short. Runs in the thread of the jobs.
+
+        Args:
+            account_id (str): The ID of a YouTube account
+            topic (str | None): The topic, None for one that the model finds
+            report (Callable): Gets the stage, its fraction and a message
+
+        Returns:
+            result (dict): "draft_id" and "title"
+        """
+        draft = _pipeline().create_short(account_id, topic=topic, on_progress=report)
+        return {"draft_id": draft["id"], "title": draft.get("title") or ""}
+
+    def write_post(self, account_id: str, report: Callable[..., None]) -> dict:
+        """
+        Writes a post for X. Runs in the thread of the jobs.
+
+        Args:
+            account_id (str): The ID of an X account
+            report (Callable): Gets the stage, its fraction and a message
+
+        Returns:
+            result (dict): "text"
+        """
+        report("writing", 0.0, "Writing a post...")
+        return {"text": _pipeline().generate_tweet(account_id)}
+
     def find_account(self, platform: str, account_id: str) -> dict:
         """
         Gets an account that can be used for a job.
@@ -288,10 +340,16 @@ def _add_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(ConfigError)
     async def on_config_error(_: Request, err: ConfigError) -> JSONResponse:
+        if is_hosted():
+            print(f"{type(err).__name__}: {err}", file=sys.stderr)
+            return answer(500, "Your settings cannot be read right now.", "config")
         return answer(500, str(err), "config")
 
     @app.exception_handler(Exception)
     async def on_error(_: Request, err: Exception) -> JSONResponse:
+        if is_hosted():
+            # The message may tell something about the server. uvicorn logs the error.
+            return answer(500, "Something went wrong on our side. Please try again.")
         return answer(500, f"Something went wrong: {str(err) or type(err).__name__}")
 
 
@@ -317,6 +375,7 @@ def _add_session_routes(app: FastAPI, dashboard: Dashboard) -> None:
                 "needs_login": needs_login,
                 "is_logged_in": is_logged_in,
                 "token": access.token if is_logged_in else "",
+                **dashboard.describe_session(),
             },
             headers={"Cache-Control": "no-store"},
         )
@@ -327,7 +386,7 @@ def _add_session_routes(app: FastAPI, dashboard: Dashboard) -> None:
         session_id = access.log_in(body.password, address)
         response = JSONResponse({"token": access.token})
         response.set_cookie(
-            get_cookie_name((request.scope.get("server") or (None, None))[1]),
+            access.get_cookie_name((request.scope.get("server") or (None, None))[1]),
             session_id,
             max_age=SESSION_SECONDS,
             httponly=True,
@@ -386,15 +445,12 @@ def _add_draft_routes(app: FastAPI, dashboard: Dashboard) -> None:
     def create_short(body: ShortBody) -> dict:
         account = dashboard.find_account("youtube", body.account_id)
         topic = body.topic.strip() or None
-
-        def work(report) -> dict:
-            draft = _pipeline().create_short(account["id"], topic=topic, on_progress=report)
-            return {"draft_id": draft["id"], "title": draft.get("title") or ""}
+        dashboard.check_new_short()
 
         return dashboard.submit(Job(
             kind="create_short",
             label=topic or "Surprise me",
-            work=work,
+            work=lambda report: dashboard.create_short(account["id"], topic, report),
             account_id=account["id"],
             account_name=account["nickname"],
         ))
@@ -425,6 +481,18 @@ def _add_draft_routes(app: FastAPI, dashboard: Dashboard) -> None:
         refuse_if_busy(dashboard.find_draft(draft_id))
         drafts.delete_draft(draft_id)
         return {}
+
+    @app.get("/media/{draft_id}/{kind}")
+    def get_media(draft_id: str, kind: Literal["video", "thumbnail"]) -> FileResponse:
+        # Answers range requests, which browsers need to jump inside a video
+        return FileResponse(
+            drafts.draft_file(draft_id, kind),
+            media_type="video/mp4" if kind == "video" else "image/jpeg",
+        )
+
+    if is_hosted():
+        # There is no Firefox, users download their videos
+        return
 
     @app.post("/api/drafts/{draft_id}/publish")
     def publish_draft(draft_id: str, body: PublishDraftBody) -> dict:
@@ -468,15 +536,6 @@ def _add_draft_routes(app: FastAPI, dashboard: Dashboard) -> None:
             is_stoppable=False,
         ))
 
-    @app.get("/media/{draft_id}/{kind}")
-    def get_media(draft_id: str, kind: Literal["video", "thumbnail"]) -> FileResponse:
-        # Answers range requests, which browsers need to jump inside a video
-        return FileResponse(
-            drafts.draft_file(draft_id, kind),
-            media_type="video/mp4" if kind == "video" else "image/jpeg",
-        )
-
-
 def _add_post_routes(app: FastAPI, dashboard: Dashboard) -> None:
     """
     Adds everything about posts for X.
@@ -517,18 +576,18 @@ def _add_post_routes(app: FastAPI, dashboard: Dashboard) -> None:
     @app.post("/api/posts/generate")
     def generate_post(body: GeneratePostBody) -> dict:
         account = dashboard.find_account("twitter", body.account_id)
-
-        def work(report) -> dict:
-            report("writing", 0.0, "Writing a post...")
-            return {"text": _pipeline().generate_tweet(account["id"])}
+        dashboard.check_new_post()
 
         return dashboard.submit(Job(
             kind="generate_tweet",
             label=account["subject"],
-            work=work,
+            work=lambda report: dashboard.write_post(account["id"], report),
             account_id=account["id"],
             account_name=account["nickname"],
         ))
+
+    if is_hosted():
+        return
 
     @app.post("/api/posts/publish")
     def publish_post(body: PublishPostBody) -> dict:
@@ -554,7 +613,7 @@ def _add_post_routes(app: FastAPI, dashboard: Dashboard) -> None:
 
 def _add_account_routes(app: FastAPI, dashboard: Dashboard) -> None:
     """
-    Adds accounts and schedules.
+    Adds accounts.
 
     Args:
         app (FastAPI): The application
@@ -563,16 +622,6 @@ def _add_account_routes(app: FastAPI, dashboard: Dashboard) -> None:
     Returns:
         None
     """
-
-    def describe_schedule(schedule: dict) -> dict:
-        account = get_account(schedule["platform"], schedule["account_id"])
-        next_run = schedules.get_next_run(schedule)
-        return {
-            **schedule,
-            "account_name": (account or {}).get("nickname") or "",
-            "is_orphan": account is None,
-            "next_run": next_run.isoformat() if next_run else None,
-        }
 
     @app.get("/api/accounts")
     def list_accounts() -> list[dict]:
@@ -584,6 +633,7 @@ def _add_account_routes(app: FastAPI, dashboard: Dashboard) -> None:
 
     @app.post("/api/accounts/{platform}")
     def create_account(platform: Literal["youtube", "twitter"], body: ValuesBody) -> dict:
+        dashboard.check_new_account()
         return account_forms.create_account(platform, body.values)
 
     @app.patch("/api/accounts/{platform}/{account_id}")
@@ -609,6 +659,29 @@ def _add_account_routes(app: FastAPI, dashboard: Dashboard) -> None:
             raise HTTPException(404, "That account no longer exists.") from err
         return {}
 
+
+def _add_schedule_routes(app: FastAPI, dashboard: Dashboard) -> None:
+    """
+    Adds schedules.
+
+    Args:
+        app (FastAPI): The application
+        dashboard (Dashboard): The shared state
+
+    Returns:
+        None
+    """
+
+    def describe_schedule(schedule: dict) -> dict:
+        account = get_account(schedule["platform"], schedule["account_id"])
+        next_run = schedules.get_next_run(schedule)
+        return {
+            **schedule,
+            "account_name": (account or {}).get("nickname") or "",
+            "is_orphan": account is None,
+            "next_run": next_run.isoformat() if next_run else None,
+        }
+
     @app.get("/api/schedules")
     def list_schedules() -> list[dict]:
         return [describe_schedule(schedule) for schedule in schedules.list_schedules()]
@@ -630,7 +703,6 @@ def _add_account_routes(app: FastAPI, dashboard: Dashboard) -> None:
     def remove_schedule(schedule_id: str) -> dict:
         schedules.remove_schedule(schedule_id)
         return {}
-
 
     @app.get("/api/status")
     def get_status() -> dict:
@@ -672,6 +744,9 @@ def _add_settings_routes(app: FastAPI, dashboard: Dashboard) -> None:
             return {"models": list_models(), "error": ""}
         except LLMError as err:
             return {"models": [], "error": settings.redact(str(err))}
+
+    if is_hosted():
+        return
 
     def describe_chatgpt() -> dict:
         login = dashboard.chatgpt_login
@@ -743,6 +818,8 @@ def create_app(dashboard: Dashboard) -> FastAPI:
     _add_draft_routes(app, dashboard)
     _add_post_routes(app, dashboard)
     _add_account_routes(app, dashboard)
+    if not is_hosted():
+        _add_schedule_routes(app, dashboard)
     _add_settings_routes(app, dashboard)
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 

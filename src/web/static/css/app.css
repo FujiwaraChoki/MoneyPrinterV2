@@ -203,7 +203,7 @@ input:not([type="radio"], [type="checkbox"]), select, textarea {
 textarea { display: block; resize: vertical; line-height: 1.55; }
 select { appearance: none; padding-right: 36px; text-overflow: ellipsis; cursor: pointer; background: var(--surface) url("../chevron.svg") no-repeat right 9px center / 20px; }
 input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
-input:is([type="text"], [type="password"], [type="url"], [type="number"], [type="time"]):focus-visible, select:focus-visible, textarea:focus-visible { outline: none; border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+input:is([type="text"], [type="email"], [type="password"], [type="url"], [type="number"], [type="time"]):focus-visible, select:focus-visible, textarea:focus-visible { outline: none; border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
 :is(input, textarea):read-only:not([type="radio"], [type="checkbox"]), select:disabled { background-color: transparent; border-color: var(--line); }
 input.short { width: 130px; }
 input[type="number"] { appearance: textfield; font-variant-numeric: tabular-nums; }
@@ -373,6 +373,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); }
 .publish .button-primary { width: 100%; min-height: 44px; font-size: 15px; }
 .publish .choice span { padding-inline: 6px; }
 .publish h2 { display: flex; align-items: center; gap: 8px; }
+.publish-copy { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .publish .published { color: var(--good); }
 .publish .actions { margin: 14px -10px -8px; padding: 8px 0 0; border-top: 1px solid var(--line); }
 .publish .actions .button { background: none; border-color: transparent; padding-inline: 12px; }
@@ -531,6 +532,29 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); }
 .login form > * + * { margin-top: 16px; }
 .login .button-primary { width: 100%; min-height: 44px; }
 
+/* Signing up and logging in to the hosted version */
+
+.outside { display: flex; flex-direction: column; max-width: 1040px; min-height: 100dvh; margin: 0 auto; padding: 24px clamp(20px, 4vw, 48px); }
+.outside:focus { outline: none; }
+.outside > .brand { display: flex; align-self: start; margin: 0; }
+.outside > .brand img { border-radius: 8px; }
+.outside-body { flex: 1; display: grid; align-content: center; gap: 18px; width: min(100%, 440px); margin: 0 auto; padding: 56px 0 72px; }
+.outside h1 { font-size: clamp(32px, 2vw + 24px, 46px); }
+.outside h1 + form { margin-top: 10px; }
+.outside form { display: grid; gap: 16px; margin-top: 14px; }
+.outside form > * { margin: 0; }
+.outside form .button-primary { width: 100%; min-height: 46px; font-size: 15px; }
+.outside .form-error { margin: 0; }
+.outside strong { font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
+.outside section { margin-top: 10px; }
+.outside section p { margin-top: 6px; color: var(--muted); }
+.outside-switch { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 14px; color: var(--muted); }
+.outside-switch > a:not(:first-child) { margin-left: -12px; }
+button.text-link { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
+.outside footer { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 13px; color: var(--muted); }
+.outside footer a { text-decoration: none; }
+.outside footer a:hover { color: var(--ink); }
+
 /* Small screens: the navigation moves to the bottom, where the thumb is */
 
 @media (max-width: 899px) {
@@ -540,7 +564,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); }
   .content { padding: 32px 20px calc(128px + env(safe-area-inset-bottom)); }
   .nav { background: color-mix(in srgb, var(--page) 94%, transparent); inset: auto 12px calc(12px + env(safe-area-inset-bottom)); display: block; height: auto; padding: 5px; border: 1px solid var(--line); border-radius: 24px; box-shadow: var(--shadow-high); }
   .brand, .nav-foot, .nav-label { display: none; }
-  .nav ul { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; }
+  .nav ul { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0; }
   .nav li a, .nav .nav-new a { flex-direction: column; justify-content: center; gap: 3px; height: 50px; padding: 0; border-radius: 18px; background: none; color: var(--muted); font-size: 11px; font-weight: 500; }
   .nav li a[aria-current], .nav .nav-new a[aria-current] { background: var(--sunken); color: var(--ink); }
   .nav .nav-new { order: 0; margin: 0; }

@@ -23,8 +23,7 @@ from storyboard import StoryScene, VideoGenerationError
 
 @pytest.fixture
 def youtube(tmp_path, monkeypatch):
-    for target in (config, module):
-        monkeypatch.setattr(target, "ROOT_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "ROOT_DIR", str(tmp_path))
     (tmp_path / "config.json").write_text(json.dumps({"verbose": False}))
     youtube = YouTube("yt-1", "nick", "/no/profile", "space", "English")
     youtube.scenes = [StoryScene(f"Sentence {i}.", str(i)) for i in range(8)]

@@ -15,6 +15,7 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 import cache
+import config
 
 
 class CacheTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class CacheTests(unittest.TestCase):
         self.root = temp_dir.name
         self.mp_dir = os.path.join(self.root, ".mp")
 
-        root_patch = patch.object(cache, "ROOT_DIR", self.root)
+        root_patch = patch.object(config, "ROOT_DIR", self.root)
         root_patch.start()
         self.addCleanup(root_patch.stop)
 
@@ -165,7 +166,8 @@ class CacheTests(unittest.TestCase):
 import sys
 sys.path.insert(0, sys.argv[1])
 import cache
-cache.ROOT_DIR = sys.argv[2]
+import config
+config.ROOT_DIR = sys.argv[2]
 
 def increase(account):
     account["count"] += 1

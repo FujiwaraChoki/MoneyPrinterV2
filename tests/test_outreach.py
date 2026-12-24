@@ -23,7 +23,6 @@ SRC_DIR = os.path.join(ROOT_DIR, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-import cache
 import config
 import contacts
 from classes import Outreach as outreach_module
@@ -224,7 +223,7 @@ class Project:
 
 @pytest.fixture
 def project(tmp_path, smtp, monkeypatch):
-    for module in (config, cache, outreach_module):
+    for module in (config, outreach_module):
         monkeypatch.setattr(module, "ROOT_DIR", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     return Project(tmp_path, smtp.server_address[1])

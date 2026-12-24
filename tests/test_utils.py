@@ -57,7 +57,7 @@ class UtilsTestCase(unittest.TestCase):
 
         self.zip_url = ""
         for name, value in {
-            "ROOT_DIR": self.root,
+            "get_data_dir": lambda: self.root,
             "get_verbose": lambda: False,
             "get_zip_url": lambda: self.zip_url,
         }.items():

@@ -44,6 +44,7 @@ Running a file in `src/` puts `src/` on `sys.path`, so all imports use bare modu
 - `src/main.py`: the interactive menu
 - `src/cli.py`: commands without questions, JSON output with `--json`, exit codes in its docstring
 - `src/cron.py`: one job without questions, started by the scheduler as a subprocess: `python src/cron.py <youtube|twitter> <account_id> [model]` or `python src/cron.py schedule <schedule_id> [model]`
+- `python -m hosted` (`src/hosted/`): the server for many users, see `docs/Hosting.md`
 - `src/web/server.py`: the dashboard (FastAPI and uvicorn, plain JavaScript modules in `src/web/static/`, no build step)
 
 All of them generate and publish through **`src/pipeline.py`** (`create_short`, `publish_draft`, `generate_tweet`, `publish_tweet`, `run_schedule`). Put new behaviour there and not into one of the entry points.
@@ -87,6 +88,12 @@ Neutral and quiet: the videos are the only colour, each page has one filled butt
 
 ### Dashboard security
 It can publish and it stores API keys. Every request must name this computer in its `Host` header, and changes need the token of the page. Secrets are never sent to the page. Another host than the local one needs a `dashboard_password` with at least 12 characters. Do not weaken this for Docker or tests.
+
+### Hosted version
+`src/hosted/` runs the same dashboard for many users who sign up by email. `server.py` finds the user of a request, `workspace.py` opens one `Dashboard` per user, `render.py` runs `worker.py` as a subprocess, one video at a time for everybody, `store.py` keeps the users in SQLite and `limits.py` what the operator sets.
+- Every user has a folder like a local installation. All paths go through `config.get_data_dir()`, which `use_data_dir()` sets per request. In the hosted version it raises an error without a user, so that nothing is ever read from the wrong folder. Never build a path from `ROOT_DIR` for something that belongs to a user, and start threads with the current context
+- `config.is_hosted()` turns off everything that reaches into the server: Firefox, publishing, schedules, own server addresses, Ollama, API keys from the environment. New settings do not appear there until they are in `HOSTED_KEYS`
+- ChatGPT plans are not available there. OpenAI only allows them in apps that run on the computer of the user
 
 ## Adding a setting
 

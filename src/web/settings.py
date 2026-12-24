@@ -50,6 +50,22 @@ ENVIRONMENT_VARIABLES = {
 
 MAX_TEXT_LENGTH = 2000
 
+# What users of the hosted version can change. Everything else could reach other computers
+# in the network of the server, fill its disk, or needs Firefox. Addresses of services are
+# left out on purpose.
+HOSTED_KEYS = (
+    "llm_provider", "openai_api_key", "openai_model", "openrouter_api_key", "openrouter_model",
+    "groq_api_key", "groq_model", "script_sentence_length", "twitter_language",
+    "image_provider", "nanobanana2_api_key", "nanobanana2_model", "nanobanana2_aspect_ratio",
+    "openai_image_api_key", "openai_image_model", "openai_image_size", "pexels_api_key",
+    "tts_provider", "tts_voice", "edge_tts_voice", "openai_tts_api_key", "openai_tts_model",
+    "openai_tts_voice", "caption_style", "font", "stt_provider", "assembly_ai_api_key",
+)
+# OpenAI only allows ChatGPT plans in apps that run on the computer of the user
+HOSTED_LLM_PROVIDERS = ("openai", "openrouter", "groq")
+# About 40 seconds
+HOSTED_MAX_SENTENCES = 8
+
 
 @dataclass
 class Setting:
@@ -288,7 +304,33 @@ def _get_known_groups() -> list[Group]:
             setting for setting in group.settings if _get_default(setting.key) is not None
         ]
 
-    return groups
+    return _limit_groups(groups) if config.is_hosted() else groups
+
+
+def _limit_groups(groups: list[Group]) -> list[Group]:
+    """
+    Reduces the settings to those of the hosted version.
+
+    Args:
+        groups (list[Group]): All groups
+
+    Returns:
+        groups (list[Group]): The groups that still have settings
+    """
+    for group in groups:
+        group.settings = [setting for setting in group.settings if setting.key in HOSTED_KEYS]
+        for setting in group.settings:
+            setting.options = [
+                (value, label.replace("on this computer", "free"))
+                for value, label in setting.options
+                if setting.key != "llm_provider" or value in HOSTED_LLM_PROVIDERS
+            ]
+            if setting.key == "script_sentence_length":
+                setting.maximum = HOSTED_MAX_SENTENCES
+            if setting.key == "font":
+                setting.help = ""
+
+    return [group for group in groups if group.settings]
 
 
 def describe() -> dict:
@@ -461,7 +503,7 @@ def get_password() -> str:
     Raises:
         ConfigError: If config.json exists but cannot be read
     """
-    if not os.path.exists(os.path.join(config.ROOT_DIR, "config.json")):
+    if not os.path.exists(os.path.join(config.get_data_dir(), "config.json")):
         return ""
 
     return config.get_dashboard_password()
@@ -524,6 +566,9 @@ def explain(text: str, place: str = "in Settings") -> str:
             Settings."
     """
     text = redact(text)
+    if config.is_hosted():
+        # Nobody but the operator can set one
+        text = re.sub(r",? or set the environment variable [A-Z_]+", "", text)
     if "_" not in text and "config.json" not in text:
         # Progress messages arrive several times per second
         return text

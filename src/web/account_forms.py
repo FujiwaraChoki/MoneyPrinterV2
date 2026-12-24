@@ -10,9 +10,9 @@ import os
 
 import accounts
 
-from accounts import OPTIONAL_FIELDS, PLATFORMS
+from accounts import PLATFORMS, get_optional_fields
 from cache import check_account, get_account, get_accounts, remove_account
-from config import ConfigError, get_firefox_profile_path
+from config import ConfigError, get_firefox_profile_path, is_hosted
 
 # What an account stores about its content is called differently on each platform
 SUBJECT_FIELDS = {"youtube": "niche", "twitter": "topic"}
@@ -74,6 +74,9 @@ def list_profiles() -> list[dict]:
     Returns:
         profiles (list[dict]): {"id", "name", "path"} for each profile that exists
     """
+    if is_hosted():
+        return []
+
     found: dict[str, str] = {}
 
     try:
@@ -147,10 +150,10 @@ def describe_account(platform: str, account: dict) -> dict:
 
     profile = normalize_path(account.get("firefox_profile"))
     publish_problem = ""
-    if not problem and not os.path.isdir(profile):
+    if not problem and not is_hosted() and not os.path.isdir(profile):
         text = "no longer exists. Pick another one" if profile else "is missing. Pick one"
         text = f"The Firefox profile of this account {text}"
-        if "firefox_profile" in OPTIONAL_FIELDS[platform]:
+        if "firefox_profile" in get_optional_fields(platform):
             publish_problem = f"{text} to publish. Drafts work without it."
         else:
             problem = f"{text}."
@@ -215,7 +218,7 @@ def _to_fields(platform: str, values: dict) -> dict:
         if name not in values:
             continue
         text = str(values[name] or "").strip()
-        if not text and name not in OPTIONAL_FIELDS[platform]:
+        if not text and name not in get_optional_fields(platform):
             raise ValueError(f"{label} is missing.")
         if len(text) > limit:
             raise ValueError(f"{label} is too long, it can have up to {limit} characters.")
@@ -223,7 +226,7 @@ def _to_fields(platform: str, values: dict) -> dict:
 
     if "profile_id" in values:
         profile_id = str(values["profile_id"] or "")
-        if not profile_id and "firefox_profile" not in OPTIONAL_FIELDS[platform]:
+        if not profile_id and "firefox_profile" not in get_optional_fields(platform):
             raise ValueError("Pick the Firefox profile that is logged in to this account.")
         fields["firefox_profile"] = find_profile(profile_id) if profile_id else ""
 

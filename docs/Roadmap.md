@@ -15,6 +15,7 @@ This document outlines the features that need to be implemented in MPV2.
 - [x] Other language models, image services and voices
 - [x] Voices for other languages than English
 - [x] Docker
+- [x] A hosted version for many users
 
 ## Adding a new feature
 

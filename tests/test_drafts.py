@@ -219,8 +219,8 @@ def test_a_draft_can_be_deleted_but_not_while_it_is_published(project, make):
 def test_processes_do_not_lose_each_others_changes(project, make):
     draft = make()
     code = (
-        "import sys; sys.path.insert(0, sys.argv[1]); import cache, drafts\n"
-        "cache.ROOT_DIR = drafts.ROOT_DIR = sys.argv[2]\n"
+        "import sys; sys.path.insert(0, sys.argv[1]); import config, drafts\n"
+        "config.ROOT_DIR = sys.argv[2]\n"
         "for _ in range(50): drafts.update_draft(sys.argv[3], **{sys.argv[4]: sys.argv[5]})"
     )
     fields = {"title": "T", "script": "S", "topic": "O"}

@@ -7,7 +7,8 @@ const connectionListeners = new Set();
 let source = null;
 let offlineTimer = 0;
 
-export const state = { jobs: [], hasJobs: false, isOnline: true, needsLogin: false };
+// hosted: what the server tells about itself if it is the hosted version, otherwise null
+export const state = { jobs: [], hasJobs: false, isOnline: true, needsLogin: false, hosted: null };
 
 class ApiError extends Error {
   constructor(message, status, code) {
@@ -21,6 +22,7 @@ export async function loadSession() {
   const session = await request("/api/session", {});
   token = session.token;
   state.needsLogin = session.needs_login;
+  state.hosted = session.hosted;
   return session;
 }
 
@@ -33,7 +35,9 @@ async function request(path, { method = "GET", body } = {}) {
       body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
     });
   } catch {
-    throw new ApiError("The dashboard does not answer. Is it still running in the terminal?", 0, "offline");
+    throw new ApiError(state.hosted
+      ? "The server does not answer. Are you online?"
+      : "The dashboard does not answer. Is it still running in the terminal?", 0, "offline");
   }
 
   let data = null;
@@ -43,7 +47,7 @@ async function request(path, { method = "GET", body } = {}) {
     // Explained below by the status
   }
   if (!response.ok) {
-    throw new ApiError(data?.error || `The dashboard answered with an error (${response.status}).`, response.status, data?.code || "");
+    throw new ApiError(data?.error || `The server answered with an error (${response.status}).`, response.status, data?.code || "");
   }
   return data;
 }
@@ -66,6 +70,9 @@ export async function api(path, options = {}) {
     throw error;
   }
 }
+
+/** For signing up and logging in to the hosted version, where nobody has a token yet. */
+export const publicRequest = (path, body) => request(path, { method: "POST", body });
 
 export async function login(password) {
   token = (await request("/api/login", { method: "POST", body: { password } })).token;

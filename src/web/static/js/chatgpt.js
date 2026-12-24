@@ -1,12 +1,13 @@
 // Signing in with ChatGPT, to write texts with the plan of the user.
 // The button, the first message and the link to the usage follow the guidelines of OpenAI.
 
-import { api } from "./api.js";
+import { api, state } from "./api.js";
 import { busy, button, externalLink, fill, h, icon, openDialog, toast } from "./dom.js";
 
 const POLL_MILLISECONDS = 1000;
 
-export const loadChatGPT = () => api("/api/chatgpt");
+// OpenAI only allows plans in apps that run on the computer of the user
+export const loadChatGPT = async () => (state.hosted ? null : api("/api/chatgpt"));
 
 function signInButton(onclick) {
   return h("button", { type: "button", class: "button button-chatgpt", onclick }, icon("chatgpt"), h("span", {}, "Continue with ChatGPT"));

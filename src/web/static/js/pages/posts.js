@@ -37,7 +37,9 @@ export async function renderPosts(root, { signal }) {
     fill(root,
       h("div", { class: "empty" },
         h("h1", {}, "First, add an X account"),
-        h("p", {}, "Tell MoneyPrinter what the account posts about. It uses a Firefox profile that is already logged in to X."),
+        h("p", {}, state.hosted
+          ? "Tell MoneyPrinter what the account posts about, and it suggests posts. You publish them yourself."
+          : "Tell MoneyPrinter what the account posts about. It uses a Firefox profile that is already logged in to X."),
         link("Add an account", "#/accounts", "primary")));
     return;
   }
@@ -85,6 +87,11 @@ export async function renderPosts(root, { signal }) {
   }
 
   async function post() {
+    if (state.hosted) {
+      // Opens the form of X with the text, the user is logged in there
+      window.open(`https://x.com/intent/post?text=${encodeURIComponent(text.value.trim())}`, "_blank", "noopener,noreferrer");
+      return;
+    }
     const account = accounts.find((entry) => entry.id === select.value);
     const isSure = await confirm({
       title: `Post as ${account.nickname}?`,

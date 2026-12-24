@@ -1,0 +1,45 @@
+# The hosted version behind a reverse proxy, see docs/Hosting.md.
+name: moneyprinter
+
+services:
+  app:
+    build:
+      context: ../..
+      target: hosted
+    image: moneyprinter-hosted
+    container_name: moneyprinter
+    env_file: /etc/moneyprinter/moneyprinter.env
+    environment:
+      MPV2_HOSTED_DATA: /data
+      # Everything else on this server comes first, see also the limits below
+      OMP_NUM_THREADS: "2"
+    # No port is opened on the server. The proxy reaches the container over this network.
+    networks: [edge]
+    volumes:
+      - { type: bind, source: /var/lib/moneyprinter, target: /data, bind: { create_host_path: false } }
+      # The downloaded speech models
+      - models:/home/mpv2/.cache
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 4
+    cpu_shares: 256
+    mem_limit: 6g
+    memswap_limit: 6g
+    pids_limit: 512
+    restart: unless-stopped
+    stop_grace_period: 40s
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+networks:
+  edge:
+    name: mp_edge
+    external: true
+
+volumes:
+  models:

@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import List, Optional
 
 from cache import get_cache_path, locked, write_json
-from config import ROOT_DIR
+from config import get_data_dir
 from constants import CHECK_STUDIO_MESSAGE
 from status import warning
 
@@ -50,7 +50,7 @@ def get_output_dir() -> str:
     Returns:
         path (str): The path to the output folder
     """
-    return os.path.join(ROOT_DIR, "output")
+    return os.path.join(get_data_dir(), "output")
 
 
 def _locked_drafts():

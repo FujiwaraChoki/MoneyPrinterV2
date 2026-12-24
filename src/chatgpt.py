@@ -131,7 +131,7 @@ def _get_path() -> str:
     Returns:
         path (str): The path, only the current user can read the file
     """
-    return os.path.join(config.ROOT_DIR, ".mp", "chatgpt.json")
+    return os.path.join(config.get_data_dir(), ".mp", "chatgpt.json")
 
 
 class _Store:

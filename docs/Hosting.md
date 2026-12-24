@@ -1,0 +1,91 @@
+# Hosting
+
+The hosted version is one server for many people. They sign up with their email address, enter their own API keys, and make Shorts in the browser. There is one at [mp.yves.computer](https://mp.yves.computer).
+
+If you only want to use MPV2 yourself, take the [dashboard](./Dashboard.md) or [Docker](./Docker.md). Both can do more.
+
+## What is different
+
+| | On your computer | Hosted |
+| --- | --- | --- |
+| Shorts | Uploads them to YouTube | People download them |
+| Posts for X | Publishes them | Opens X with the text |
+| Schedules, Post Bridge, outreach | Yes | No, there is no Firefox on the server |
+| Texts | Also Ollama, your own server and ChatGPT plans | Groq, OpenAI or OpenRouter, with the key of the user |
+| Images | Pexels, Gemini, OpenAI | The same, with the key of the user |
+
+OpenAI allows ChatGPT plans only in apps that people run on their own computer. Do not add them here without asking OpenAI.
+
+## Start
+
+You need a Linux server with Docker, a domain, a reverse proxy with HTTPS, and an email account to send from.
+
+```bash
+git clone https://github.com/FujiwaraChoki/MoneyPrinterV2.git
+cd MoneyPrinterV2
+
+docker network create mp_edge
+sudo install -d -o 1000 -g 1000 -m 700 /var/lib/moneyprinter
+sudo install -d -m 700 /etc/moneyprinter
+sudo install -m 600 deploy/hosted/moneyprinter.env.example /etc/moneyprinter/moneyprinter.env
+sudo nano /etc/moneyprinter/moneyprinter.env
+
+sudo docker compose -f deploy/hosted/compose.yaml up -d --build
+```
+
+Connect the proxy to the network `mp_edge` and let it forward your domain to `moneyprinter:8765`. For Caddy:
+
+```
+mp.example.com {
+    reverse_proxy moneyprinter:8765 {
+        flush_interval -1
+    }
+}
+```
+
+The proxy must set `X-Forwarded-For` and end it with the address of the visitor, as Caddy and nginx (`$proxy_add_x_forwarded_for`) do. The limits against guessing passwords depend on it. Never open the port of the container to the internet.
+
+## Limits
+
+Set them in `moneyprinter.env`, then run the last command again.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `MPV2_MAX_USERS` | `500` | Nobody can sign up after that. |
+| `MPV2_RENDER_SLOTS` | `1` | Shorts that are made at the same time. The others wait in a queue. |
+| `MPV2_RENDER_CORES` | `3` | Processor cores for one Short. It runs with a low priority. |
+| `MPV2_RENDER_MINUTES` | `25` | A Short that takes longer is stopped. |
+| `MPV2_POST_SLOTS` | `2` | Posts that are written at the same time. |
+| `MPV2_SHORTS_PER_DAY` | `3` | Per user. Days start at midnight UTC, and failed Shorts do not count. |
+| `MPV2_POSTS_PER_DAY` | `30` | Per user. |
+| `MPV2_SHORTS_WAITING` | `2` | Unfinished Shorts per user. |
+| `MPV2_SHORTS_KEPT` | `10` | Finished Shorts per user. |
+| `MPV2_ACCOUNTS` | `10` | YouTube and X accounts per user. |
+| `MPV2_DAYS_KEPT` | `7` | Then a Short is deleted. |
+| `MPV2_TOTAL_SHORTS_PER_DAY` | `40` | For all users together. |
+| `MPV2_TOTAL_WAITING` | `20` | The length of the queue. |
+| `MPV2_TOTAL_GIGABYTES` | `20` | The files of all users. |
+| `MPV2_FREE_GIGABYTES` | `10` | Nothing new is made if the disk has less space than this. |
+| `MPV2_EMAILS_PER_DAY` | `200` | For all users together. |
+
+`compose.yaml` also limits the container to 4 cores and 6 GB of memory.
+
+## Looking after it
+
+```bash
+sudo docker exec moneyprinter python -m hosted users
+sudo docker exec moneyprinter python -m hosted block somebody@example.com
+sudo docker exec moneyprinter python -m hosted unblock somebody@example.com
+sudo docker exec moneyprinter python -m hosted delete somebody@example.com
+sudo docker logs moneyprinter
+```
+
+Update with `git pull`, then `up -d --build` again. Shorts in the queue are lost, finished ones stay.
+
+## Data
+
+Everything is in `/var/lib/moneyprinter`: `users.db` with the addresses and the hashes of the passwords, and one folder per user in `users/`. **The API keys of the users are in there as plain text**, because the server needs them to call the services. Only the user of the container can read the folder. Protect the server and its backups accordingly.
+
+You are responsible for the data of the people who sign up, and for what the laws in your country ask of you. The page **What is stored** describes what the software does, change it in `src/web/static/js/hosted.js` if you do something else.
+
+MPV2 has the license [AGPL-3.0](../LICENSE). If you change the code and let others use it over the internet, you must offer them your version. Set `MPV2_SOURCE_URL` to it.

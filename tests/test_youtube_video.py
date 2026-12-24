@@ -22,9 +22,7 @@ SRC_DIR = os.path.join(ROOT_DIR, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-import cache
 import config
-import drafts
 from classes import YouTube as module
 from classes.Tts import TTS
 from classes.YouTube import YouTube
@@ -37,8 +35,7 @@ SENTENCES = ["Don't stop now.", "Cats sleep for sixteen hours."]
 
 @pytest.fixture
 def root(tmp_path, monkeypatch):
-    for target in (config, cache, drafts, module):
-        monkeypatch.setattr(target, "ROOT_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "ROOT_DIR", str(tmp_path))
     _configure(tmp_path)
     return tmp_path
 
