@@ -370,6 +370,9 @@ class YouTube:
                     scene.image_path = generate_image(scene.image_prompt, self._temp_path("png"))
                     results.put((scene, None))
                 except Exception as e:
+                    # Right here, or this worker would send one more request in the meantime
+                    if isinstance(e, ImageError) and e.is_permanent:
+                        stop.set()
                     results.put((scene, e))
             results.put(None)
 
@@ -420,7 +423,7 @@ class YouTube:
                     reason = str(problem)
                     failures_in_a_row += 1
                     warning(f"Failed to generate image: {reason}")
-                    if problem.is_permanent or failures_in_a_row == IMAGE_MAX_FAILURES_IN_A_ROW:
+                    if failures_in_a_row == IMAGE_MAX_FAILURES_IN_A_ROW:
                         stop.set()
                 self._report("images", finished / total, f"{finished} of {total} images")
         finally:
