@@ -89,6 +89,8 @@ def describe_cost(price: dict | None, shorts_per_day: int) -> tuple[str, str]:
             "Groq and Pexels give you keys for free.",
         )
     cost = f"{price['text']} a {price['interval']}" if price["text"] else "A subscription"
+    if price["text"] and price["has_tax"]:
+        cost += " plus tax"
     return (
         f"{cost} for {price['shorts']} Shorts. Cancel anytime. You bring your own keys for texts and pictures, "
         "free ones are enough.",

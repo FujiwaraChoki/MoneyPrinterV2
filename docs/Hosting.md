@@ -112,10 +112,12 @@ Without more settings, everything is free. With Stripe, people need a subscripti
 | `MPV2_STRIPE_PRICE` | The ID of the price, `price_...`. The pages show what it costs. |
 | `MPV2_STRIPE_SECRET_KEY` | The restricted key, `rk_...`. |
 | `MPV2_STRIPE_WEBHOOK_SECRET` | The signing secret of the webhook, `whsec_...`. |
-| `MPV2_STRIPE_TAX` | `1` if Stripe Tax is set up and should calculate taxes. |
+| `MPV2_STRIPE_TAX` | `1` to add taxes to the price with Stripe Tax. It first needs your address, the places where you are registered and a tax category for the product. Where you are not registered, it adds nothing. |
 | `MPV2_SHORTS_PER_MONTH` | `60`. Per paid month, the limit per day stays as well. |
 
 `sudo docker exec moneyprinter python -m hosted test-billing` asks Stripe for the price.
+
+The page for paying shows the name and the logo of MoneyPrinter. Receipts, invoices and the page for cancelling show those of the Stripe account.
 
 People pay, change their card and cancel on pages of Stripe. The server never trusts an event, it only asks Stripe again. It also ignores everything it did not create itself, so the Stripe account may sell other products. Deleting or blocking a user ends the subscription right away, without a refund. If Stripe cannot be reached, the account is not deleted.
 

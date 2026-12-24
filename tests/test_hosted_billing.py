@@ -154,6 +154,8 @@ def test_a_short_needs_a_subscription(app, shop, join, finish):  # noqa: F811
     values = shop.checkouts["cs_1"]["values"]
     assert values["line_items[0][price]"] == "price_1" and values["customer_email"] == "ann@example.com"
     assert values["success_url"] == f"{URL}/app#/plan/paid" and "automatic_tax[enabled]" not in values
+    assert values["branding_settings[display_name]"] == "MoneyPrinter"
+    assert Visitor(app).get(values["branding_settings[icon][url]"].removeprefix(URL)).headers["content-type"] == "image/png"
     # Coming back without paying changes nothing
     assert not ann.post("/api/billing/refresh").json()["plan"]["is_active"]
 
@@ -282,11 +284,31 @@ def test_the_pages_know_the_price(app, shop, make_app):  # noqa: F811
     app.workspaces.tidy()
     text = visitor.get("/").text
     assert "$29 a month for 60 Shorts. Cancel anytime." in text and "Free, up to" not in text and "<!--" not in text
-    assert visitor.get("/api/session").json()["hosted"]["price"] == {"text": "$29", "interval": "month", "shorts": 60}
+    assert visitor.get("/api/session").json()["hosted"]["price"] == {"text": "$29", "interval": "month", "shorts": 60, "has_tax": False}
     shop.price |= {"unit_amount": 2950, "currency": "chf"}
     assert app._billing.load_price()["text"] == "29.50 CHF"
     shop.price["recurring"] = None
     with pytest.raises(BillingError, match="repeats"):
+        app._billing.load_price()
+
+
+def test_taxes_are_added_to_the_price(app, shop, join, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(app._billing, "_stripe", StripeSettings("price_1", "sk_test_1", SECRET, has_tax=True))
+    app.workspaces.tidy()
+    assert "$29 a month plus tax for 60 Shorts" in Visitor(app).get("/").text
+    ann = join(app)
+    subscription = subscribe(app, shop, ann)
+    values = shop.checkouts["cs_1"]["values"]
+    assert values["automatic_tax[enabled]"] == values["tax_id_collection[enabled]"] == "true"
+    assert "customer_update[address]" not in values
+    # The second time, Stripe knows the customer
+    subscription["status"] = "canceled"
+    send_event(app, "customer.subscription.deleted", subscription)
+    ann.post("/api/billing/checkout")
+    values = shop.checkouts["cs_2"]["values"]
+    assert values["customer"] == "cus_1" and values["customer_update[address]"] == "auto"
+    shop.price["tax_behavior"] = "inclusive"
+    with pytest.raises(BillingError, match="on top"):
         app._billing.load_price()
 
 

@@ -154,8 +154,8 @@ export function showOutside(app, hash, onLogin) {
   else show(signUp(show));
 }
 
-/** "$29 a month for 60 Shorts" */
-export const priceText = (price) => `${price.text ? `${price.text} a ${price.interval}` : "A subscription"} for ${price.shorts} Shorts`;
+/** "$29 a month plus tax for 60 Shorts" */
+export const priceText = (price) => `${price.text ? `${price.text} a ${price.interval}${price.has_tax ? " plus tax" : ""}` : "A subscription"} for ${price.shorts} Shorts`;
 
 const day = (seconds) => new Date(seconds * 1000).toLocaleDateString("en", { day: "numeric", month: "long" });
 

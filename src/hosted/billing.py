@@ -26,7 +26,7 @@ from hosted.store import Store
 
 API_URL = "https://api.stripe.com"
 # Fields move between versions, so it does not depend on what the account is set to
-API_VERSION = "2025-03-31.basil"
+API_VERSION = "2025-09-30.clover"
 TIMEOUT_SECONDS = (10, 30)
 
 # Events that are older were recorded by somebody
@@ -70,7 +70,7 @@ class StripeSettings:
     price: str
     secret_key: str = field(repr=False)
     webhook_secret: str = field(repr=False)
-    # Stripe Tax calculates the taxes. It has to be set up there first.
+    # Stripe Tax adds the taxes to the price. It has to be set up there first.
     has_tax: bool = False
 
     @classmethod
@@ -197,7 +197,7 @@ class Billing:
         Asks Stripe what the subscription costs.
 
         Returns:
-            price (dict): "text" like "$29", "interval" and "shorts"
+            price (dict): "text" like "$29", "interval", "shorts" and "has_tax"
 
         Raises:
             BillingError: If there is no such price, or it is not a subscription
@@ -209,8 +209,26 @@ class Billing:
             raise BillingError("MPV2_STRIPE_PRICE must be an active price that repeats.")
         number = f"{amount / 100:,.2f}".removesuffix(".00")
         text = f"{SYMBOLS[currency]}{number}" if currency in SYMBOLS else f"{number} {currency.upper()}"
-        self._price = {"text": text, "interval": interval, "shorts": self._limits.shorts_per_month}
+        # What the pages say has to be what people pay
+        if self._stripe.has_tax and answer.get("tax_behavior") == "inclusive":
+            raise BillingError("MPV2_STRIPE_PRICE includes the taxes, but they are added on top. Use another price.")
+        self._price = self._describe(text, interval)
         return self._price
+
+    def _describe(self, text: str, interval: str) -> dict:
+        """
+        Puts together what the pages say about the price.
+
+        Args:
+            text (str): The amount
+            interval (str): How often it is paid
+
+        Returns:
+            price (dict): See load_price()
+        """
+        return {
+            "text": text, "interval": interval, "shorts": self._limits.shorts_per_month, "has_tax": self._stripe.has_tax,
+        }
 
     def describe_price(self) -> dict:
         """
@@ -219,7 +237,7 @@ class Billing:
         Returns:
             price (dict): See load_price(). "text" is empty if Stripe did not answer yet.
         """
-        return self._price or {"text": "", "interval": "month", "shorts": self._limits.shorts_per_month}
+        return self._price or self._describe("", "month")
 
     # Who has it
 
@@ -347,6 +365,12 @@ class Billing:
             if found and found["status"] not in ENDED_STATUSES:
                 return self.open_portal(user_id)
 
+            taxes = {}
+            if self._stripe.has_tax:
+                # Companies can enter their VAT number, what that changes is up to Stripe Tax
+                taxes = {"automatic_tax": {"enabled": True}, "tax_id_collection": {"enabled": True}}
+                if found:
+                    taxes["customer_update"] = {"address": "auto", "name": "auto"}
             marks = {"mpv2_site": self._limits.host, "mpv2_user": user_id}
             answer = self._request(
                 "POST", "checkout/sessions", mode="subscription",
@@ -356,11 +380,25 @@ class Billing:
                 cancel_url=f"{self._limits.public_url}/app#/plan",
                 expires_at=int(time.time()) + CHECKOUT_SECONDS,
                 **({"customer": found["customer"]} if found else {"customer_email": user["email"]}),
-                **({"automatic_tax": {"enabled": True}} if self._stripe.has_tax else {}),
-                **({"customer_update": {"address": "auto"}} if self._stripe.has_tax and found else {}),
+                branding_settings=self._get_branding(), **taxes,
             )
             self._store.set_note(f"checkout {user_id}", answer["id"])
         return answer["url"]
+
+    def _get_branding(self) -> dict:
+        """
+        Gets how the page for paying looks. Without this, it shows the name and the logo of the
+        account, which may belong to another product.
+
+        Returns:
+            branding (dict): For the checkout
+        """
+        return {
+            "display_name": "MoneyPrinter",
+            "icon": {"type": "url", "url": f"{self._limits.public_url}/landing/media/icon.png"},
+            "background_color": "#ffc61a", "button_color": "#141416",
+            "border_style": "pill", "font_family": "inter",
+        }
 
     def _close_checkout(self, user_id: str) -> None:
         """
@@ -418,7 +456,7 @@ class Billing:
         Returns:
             configuration (str): The ID
         """
-        name = "portal 1"
+        name = "portal 2"
         if known := self._store.get_note(name):
             return known
         answer = self._request(
@@ -427,6 +465,7 @@ class Billing:
             default_return_url=f"{self._limits.public_url}/app#/plan",
             metadata={"mpv2_site": self._limits.host},
             features={
+                "customer_update": {"enabled": True, "allowed_updates": ["address", "name", "tax_id"]},
                 "invoice_history": {"enabled": True},
                 "payment_method_update": {"enabled": True},
                 "subscription_cancel": {"enabled": True, "mode": "at_period_end"},
