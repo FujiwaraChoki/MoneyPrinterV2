@@ -137,6 +137,8 @@ class Access:
         self._digest_key = secrets.token_bytes(32)
         self._failures: dict[str, list[float]] = {}
         self._lock = threading.Lock()
+        # Another server the page may play videos from, only used by the hosted version
+        self.media_origin = ""
 
     @property
     def is_local(self) -> bool:
@@ -368,6 +370,9 @@ class Guard:
             if message["type"] == "http.response.start":
                 names = {name for name, _ in message.get("headers", [])}
                 extra = dict(SECURITY_HEADERS)
+                if self._access.media_origin:
+                    extra["content-security-policy"] = extra["content-security-policy"].replace(
+                        "media-src 'self'", f"media-src 'self' {self._access.media_origin}")
                 if b"cache-control" not in names:
                     extra["cache-control"] = "no-cache"
                 message["headers"] = [

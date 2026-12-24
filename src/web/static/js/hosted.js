@@ -117,13 +117,14 @@ function choosePassword(token, onLogin) {
 }
 
 function about() {
-  const { days_kept: days, contact } = state.hosted;
-  const part = (title, ...texts) => h("section", {}, h("h2", {}, title), texts.map((text) => h("p", {}, text)));
+  const { days_kept: days, contact, video_host: videoHost } = state.hosted;
+  const part = (title, ...texts) => h("section", {}, h("h2", {}, title), texts.filter(Boolean).map((text) => h("p", {}, text)));
   return [
     h("h1", {}, "What is stored"),
     part("About you", "Your email address, a hash of your password, and when you last logged in. There is one cookie, which keeps you logged in. Nothing here tracks you."),
     part("Your keys", "The keys you enter are saved on this server without encryption, because it uses them to call the services for you. Other users cannot read them. They are never shown again, and only sent to the service they belong to. Use keys with a spending limit, and revoke them there when you stop using MoneyPrinter."),
     part("Your Shorts", `Videos and their texts are deleted ${plural(days, "day", "days")} after they were made. Download what you want to keep.`,
+      videoHost && `The video files are kept at ${videoHost}. Only links that this server makes for you open them, and each works for one hour.`,
       "Topics and scripts are sent to the services for texts, images and voices that you select in the settings."),
     part("The rules", "You are responsible for what you make and publish. Do not use this for spam, or to deceive or harm anybody. Accounts that do are blocked."),
     part("Leaving", "Under Settings, you can delete your account with everything in it. That happens right away."),

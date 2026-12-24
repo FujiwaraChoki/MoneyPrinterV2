@@ -7,6 +7,8 @@ Runs and looks after the hosted version:
     python -m hosted block EMAIL         logs somebody out for good
     python -m hosted unblock EMAIL
     python -m hosted delete EMAIL        deletes a user with all files
+    python -m hosted test-storage        writes, reads and deletes a file in the storage
+    python -m hosted test-mail EMAIL     sends an email
 """
 
 import argparse
@@ -30,8 +32,9 @@ def _run_server(host: str, port: int) -> None:
     from hosted.limits import load_limits
     from hosted.mail import Mailer
     from hosted.server import serve
+    from hosted.storage import Storage
 
-    serve(load_limits(), Mailer.from_environment(), host, port)
+    serve(load_limits(), Mailer.from_environment(), Storage.from_environment(), host, port)
 
 
 def _check_health(port: int) -> None:
@@ -73,6 +76,7 @@ def _manage(command: str, email: str) -> None:
         None
     """
     from hosted.limits import load_limits
+    from hosted.storage import Storage
     from hosted.store import Store, StoreError, clean_email
     from hosted.workspace import Server, Workspaces
 
@@ -92,10 +96,64 @@ def _manage(command: str, email: str) -> None:
         raise StoreError(f"Nobody has an account with {email}.")
     if command == "delete":
         # The files of a job that still runs are removed by the server, see Workspaces.tidy()
-        Workspaces(Server(limits, store)).delete(user["id"])
+        Workspaces(Server(limits, store, Storage.from_environment())).delete(user["id"])
     else:
         store.set_blocked(user["id"], command == "block")
     print("Done.")
+
+
+def _test_storage() -> None:
+    """
+    Uses the storage like the server does.
+
+    Returns:
+        None
+    """
+    import tempfile
+
+    import requests
+
+    from hosted.storage import Storage, StorageError, get_key
+
+    storage = Storage.from_environment()
+    if storage is None:
+        raise StorageError("There is no storage. Videos stay on the disk.")
+    # Not the ID of a user, those are random
+    user_id, content = "0" * 32, os.urandom(1000)
+    key = get_key(user_id, "20000101-000000-000000")
+    with tempfile.NamedTemporaryFile() as file:
+        file.write(content)
+        file.flush()
+        storage.upload(file.name, key)
+    try:
+        response = requests.get(storage.create_link(key), headers={"Range": "bytes=0-9"}, timeout=20)
+        if response.status_code != 206 or response.content != content[:10]:
+            raise StorageError(f"The link to a file does not work ({response.status_code}).")
+        if key not in storage.list_keys(f"shorts/{user_id}/"):
+            raise StorageError("The file is missing in the list.")
+    finally:
+        storage.delete(key)
+    if key in storage.list_keys(f"shorts/{user_id}/"):
+        raise StorageError("The file was not deleted.")
+    print("The storage works.")
+
+
+def _test_mail(email: str) -> None:
+    """
+    Sends an email like the server does.
+
+    Args:
+        email (str): The recipient
+
+    Returns:
+        None
+    """
+    from hosted.mail import Mailer
+    from hosted.store import clean_email
+
+    Mailer.from_environment().send(clean_email(email), "MoneyPrinter can send emails",
+                                   "This is a test of the server. Nothing else to do.\n")
+    print("The mail server took the email.")
 
 
 def main() -> int:
@@ -116,6 +174,8 @@ def main() -> int:
     health = commands.add_parser("health", help="check if the server answers")
     health.add_argument("--port", type=int, default=8765)
     commands.add_parser("users", help="list the users")
+    commands.add_parser("test-storage", help="write, read and delete a file in the storage")
+    commands.add_parser("test-mail", help="send an email").add_argument("email")
     for name in ("block", "unblock", "delete"):
         commands.add_parser(name, help=f"{name} a user").add_argument("email")
     options = parser.parse_args()
@@ -125,6 +185,10 @@ def main() -> int:
             _run_server(options.host, options.port)
         elif options.command == "health":
             _check_health(options.port)
+        elif options.command == "test-storage":
+            _test_storage()
+        elif options.command == "test-mail":
+            _test_mail(options.email)
         else:
             _manage(options.command, getattr(options, "email", ""))
     except (RuntimeError, ValueError) as err:

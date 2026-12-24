@@ -9,11 +9,13 @@ import sys
 import threading
 import time
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 import accounts
@@ -24,11 +26,12 @@ from config import DEFAULTS, use_data_dir
 from hosted.limits import Limits
 from hosted.rates import RateLimiter
 from hosted.render import Slots, WorkError, WorkTimeout, run_worker
+from hosted.storage import KEY_PATTERN, Storage, StorageError, get_key
 from hosted.store import Store, StoreError
 from web import settings
 from web.jobs import ACTIVE_STATUSES
 from web.security import Access, split_host
-from web.server import Dashboard, create_app
+from web.server import Dashboard, create_app, get_file_name
 
 # A dashboard nobody looks at is closed after this time
 IDLE_SECONDS = 15 * 60
@@ -83,7 +86,7 @@ def get_size(path: str) -> int:
 class HostedAccess(Access):
     """The rules for access if the server is on the internet and has many users."""
 
-    def __init__(self, limits: Limits, store: Store, user_id: str = "") -> None:
+    def __init__(self, limits: Limits, store: Store, user_id: str = "", media_origin: str = "") -> None:
         """
         Constructor for HostedAccess Class.
 
@@ -91,6 +94,7 @@ class HostedAccess(Access):
             limits (Limits): The settings of the server
             store (Store): The users
             user_id (str): Whose dashboard this is, empty for the pages without a login
+            media_origin (str): The server the videos are on, empty if it is this one
 
         Returns:
             None
@@ -99,6 +103,7 @@ class HostedAccess(Access):
         self._limits = limits
         self._store = store
         self._user_id = user_id
+        self.media_origin = media_origin
 
     def is_allowed_host(self, header: str) -> bool:
         return header.lower() == self._limits.host or split_host(header) == split_host(self._limits.host)
@@ -134,19 +139,21 @@ class DeleteAccountBody(BaseModel):
 class Server:
     """What all dashboards share."""
 
-    def __init__(self, limits: Limits, store: Store) -> None:
+    def __init__(self, limits: Limits, store: Store, storage: Storage | None = None) -> None:
         """
         Constructor for Server Class.
 
         Args:
             limits (Limits): The settings of the server
             store (Store): The users
+            storage (Storage | None): Where finished videos are kept, None for the disk
 
         Returns:
             None
         """
         self.limits = limits
         self.store = store
+        self.storage = storage
         self.rates = RateLimiter()
         self.prepares = Slots(limits.prepare_slots)
         self.renders = Slots(limits.render_slots)
@@ -155,6 +162,16 @@ class Server:
         os.makedirs(self.users_dir, mode=0o700, exist_ok=True)
         # Measured by tidy(), which walks through all files
         self.used_bytes = 0
+
+    @property
+    def media_origin(self) -> str:
+        """
+        Gets the other server that sends the videos.
+
+        Returns:
+            origin (str): The address, empty if there is none
+        """
+        return self.storage.endpoint if self.storage else ""
 
     def get_folder(self, user_id: str) -> str:
         """
@@ -232,7 +249,7 @@ class HostedDashboard(Dashboard):
         self.server = server
         self.user_id = user_id
         self.folder = server.get_folder(user_id)
-        self.access = HostedAccess(server.limits, server.store, user_id)
+        self.access = HostedAccess(server.limits, server.store, user_id, server.media_origin)
         self.on_delete = on_delete
         # Whether the Short that is made right now is one of those of today already
         self._is_counted = False
@@ -260,7 +277,7 @@ class HostedDashboard(Dashboard):
 
     def describe_session(self) -> dict:
         user = self.server.store.get_user(self.user_id) or {}
-        return {"hosted": {**describe_server(self.server.limits), "email": user.get("email", ""),
+        return {"hosted": {**describe_server(self.server), "email": user.get("email", ""),
                            "usage": self.describe_usage()}}
 
     def check_new_account(self) -> None:
@@ -356,7 +373,7 @@ class HostedDashboard(Dashboard):
 
             task = {"kind": "short", "account_id": account_id, "topic": topic, "cores": limits.render_cores}
             try:
-                return run_worker(self.folder, task, on_progress, limits.prepare_minutes, on_ready)
+                result = run_worker(self.folder, task, on_progress, limits.prepare_minutes, on_ready)
             except WorkTimeout:
                 # Has used the server longer than a finished Short
                 raise
@@ -371,6 +388,58 @@ class HostedDashboard(Dashboard):
             finally:
                 self._is_counted = False
                 self.server.used_bytes += VIDEO_BYTES
+
+        # The next video can be rendered in the meantime
+        self.move_video(result["draft_id"])
+        return result
+
+    def move_video(self, draft_id: str) -> None:
+        """
+        Moves a finished video from the disk to the storage. If that does not work, it is
+        shown from the disk, and tidy() tries it again.
+
+        Args:
+            draft_id (str): The ID of the draft
+
+        Returns:
+            None
+        """
+        storage = self.server.storage
+        if storage is None:
+            return
+        key = get_key(self.user_id, draft_id)
+        try:
+            path = drafts.draft_file(draft_id, "video")
+            storage.upload(path, key)
+            with suppress(FileNotFoundError):
+                os.remove(path)
+            if drafts.get_draft(draft_id) is None:
+                # Deleted in the meantime
+                storage.delete(key)
+        except drafts.DraftNotFoundError:
+            return
+        except StorageError as err:
+            print(f"Could not move a video to the storage: {err}", file=sys.stderr)
+
+    def send_media(self, draft_id: str, kind: str, is_download: bool) -> Response:
+        try:
+            return super().send_media(draft_id, kind, is_download)
+        except drafts.DraftNotFoundError:
+            storage, draft = self.server.storage, drafts.get_draft(draft_id)
+            if storage is None or draft is None or kind != "video":
+                raise
+        url = storage.create_link(get_key(self.user_id, draft_id), get_file_name(draft, kind) if is_download else "")
+        return RedirectResponse(url, 302, headers={"Cache-Control": "no-store"})
+
+    def delete_draft(self, draft_id: str) -> None:
+        super().delete_draft(draft_id)
+        if self.server.storage is None:
+            return
+        try:
+            self.server.storage.delete(get_key(self.user_id, draft_id))
+        except StorageError as err:
+            # tidy() finds it
+            print(f"Could not delete a video in the storage: {err}", file=sys.stderr)
 
     def write_post(self, account_id: str, report: Callable[..., None]) -> dict:
         def on_wait(_: int) -> None:
@@ -398,26 +467,29 @@ class HostedDashboard(Dashboard):
             except (TypeError, ValueError):
                 is_old = False
             if is_old and not self.jobs.is_draft_busy(draft["id"]):
-                drafts.delete_draft(draft["id"])
+                self.delete_draft(draft["id"])
                 count += 1
         return count
 
 
-def describe_server(limits: Limits) -> dict:
+def describe_server(server: Server) -> dict:
     """
     Gets what everybody may know about the server.
 
     Args:
-        limits (Limits): The settings of the server
+        server (Server): What all dashboards share
 
     Returns:
-        server (dict): For the page
+        description (dict): For the page
     """
+    limits = server.limits
     return {
         "contact": limits.contact,
         "source_url": limits.source_url,
         "shorts_per_day": limits.shorts_per_day,
         "days_kept": limits.days_kept,
+        # Who else has the videos, without the part that names the account
+        "video_host": ".".join((urlsplit(server.media_origin).hostname or "").split(".")[-2:]),
     }
 
 
@@ -551,6 +623,13 @@ class Workspaces:
         self.server.store.delete_user(user_id)
         self.close(user_id, timeout=20)
         shutil.rmtree(self.server.get_folder(user_id), ignore_errors=True)
+        if self.server.storage:
+            try:
+                for key in list(self.server.storage.list_keys(f"shorts/{user_id}/")):
+                    self.server.storage.delete(key)
+            except StorageError as err:
+                # tidy() finds them
+                print(f"Could not delete the videos of a user in the storage: {err}", file=sys.stderr)
 
     def tidy(self) -> None:
         """
@@ -582,12 +661,32 @@ class Workspaces:
                     self._delete_old_drafts(user_id, folder)
             except (OSError, ValueError, drafts.DraftError) as err:
                 print(f"Could not tidy up {user_id}: {err}", file=sys.stderr)
+        self._delete_lost_videos()
         self.server.store.tidy()
         self.server.measure()
 
+    def _delete_lost_videos(self) -> None:
+        """
+        Deletes videos in the storage that belong to no draft anymore.
+
+        Returns:
+            None
+        """
+        # Without any user, this may be a server that was set up again and lost its disk
+        if self.server.storage is None or not self.server.store.count_users():
+            return
+        try:
+            for key in list(self.server.storage.list_keys()):
+                match = KEY_PATTERN.fullmatch(key)
+                # The draft is always there before its video is uploaded
+                if match and not os.path.isdir(os.path.join(self.server.get_folder(match[1]), "output", match[2])):
+                    self.server.storage.delete(key)
+        except StorageError as err:
+            print(f"Could not tidy up the storage: {err}", file=sys.stderr)
+
     def _delete_old_drafts(self, user_id: str, folder: str) -> None:
         """
-        Deletes the old videos of one user.
+        Deletes the old videos of one user, and moves those that are still on the disk.
 
         Args:
             user_id (str): The ID
@@ -599,4 +698,8 @@ class Workspaces:
         with self._lock:
             dashboard = self._open.get(user_id, (None, None))[0]
         with use_data_dir(folder):
-            (dashboard or HostedDashboard(self.server, user_id, self.delete)).delete_old_drafts()
+            dashboard = dashboard or HostedDashboard(self.server, user_id, self.delete)
+            dashboard.delete_old_drafts()
+            if self.server.storage:
+                for draft in drafts.list_drafts():
+                    dashboard.move_video(draft["id"])

@@ -124,7 +124,7 @@ export async function renderDraft(root, { signal, parameter: id, setTitle, onLea
   function showPublish() {
     const job = state.jobs.find((entry) => entry.draft_id === draft.id && !entry.finished);
     const deleteButton = button("Delete", { kind: "quiet-danger", onclick: () => remove(deleteButton) });
-    const download = h("a", { class: `button button-${state.hosted ? "primary" : "plain"}`, href: `/media/${draft.id}/video`, download: `${draft.title.replace(/[^\p{L}\p{N} -]/gu, "").trim() || "short"}.mp4` }, h("span", {}, state.hosted ? "Download the video" : "Download"));
+    const download = h("a", { class: `button button-${state.hosted ? "primary" : "plain"}`, href: `/media/${draft.id}/video?download=1`, download: "" }, h("span", {}, state.hosted ? "Download the video" : "Download"));
     const facts = h("p", { class: "meta" }, `${draft.account_nickname} · ${when(draft.created)}`);
 
     if (state.hosted) {

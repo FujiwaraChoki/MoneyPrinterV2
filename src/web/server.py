@@ -4,6 +4,7 @@ import importlib
 import json
 import mimetypes
 import os
+import re
 import signal
 import socket
 import sys
@@ -18,7 +19,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -235,6 +236,37 @@ class Dashboard:
         report("writing", 0.0, "Writing a post...")
         return {"text": _pipeline().generate_tweet(account_id)}
 
+    def send_media(self, draft_id: str, kind: str, is_download: bool) -> Response:
+        """
+        Answers a request for a file of a draft.
+
+        Args:
+            draft_id (str): The ID of the draft
+            kind (str): "video" or "thumbnail"
+            is_download (bool): Whether the browser saves the file instead of showing it
+
+        Returns:
+            response (Response): The file. Answers range requests, which browsers need to
+                jump inside a video.
+        """
+        return FileResponse(
+            drafts.draft_file(draft_id, kind),
+            media_type="video/mp4" if kind == "video" else "image/jpeg",
+            filename=get_file_name(self.find_draft(draft_id), kind) if is_download else None,
+        )
+
+    def delete_draft(self, draft_id: str) -> None:
+        """
+        Deletes a draft with its files.
+
+        Args:
+            draft_id (str): The ID of the draft
+
+        Returns:
+            None
+        """
+        drafts.delete_draft(draft_id)
+
     def find_account(self, platform: str, account_id: str) -> dict:
         """
         Gets an account that can be used for a job.
@@ -293,6 +325,21 @@ class Dashboard:
             job (dict): The queued job
         """
         return self.jobs.submit(job)
+
+
+def get_file_name(draft: dict, kind: str) -> str:
+    """
+    Names a file of a draft after its title.
+
+    Args:
+        draft (dict): The draft
+        kind (str): "video" or "thumbnail"
+
+    Returns:
+        name (str): A name that every system accepts
+    """
+    title = " ".join(re.sub(r"[^\w -]|_", "", draft.get("title") or "").split())
+    return f"{title or 'short'}.{'mp4' if kind == 'video' else 'jpg'}"
 
 
 def _add_error_handlers(app: FastAPI) -> None:
@@ -493,16 +540,12 @@ def _add_draft_routes(app: FastAPI, dashboard: Dashboard) -> None:
     @app.delete("/api/drafts/{draft_id}")
     def delete_draft(draft_id: str) -> dict:
         refuse_if_busy(dashboard.find_draft(draft_id))
-        drafts.delete_draft(draft_id)
+        dashboard.delete_draft(draft_id)
         return {}
 
     @app.get("/media/{draft_id}/{kind}")
-    def get_media(draft_id: str, kind: Literal["video", "thumbnail"]) -> FileResponse:
-        # Answers range requests, which browsers need to jump inside a video
-        return FileResponse(
-            drafts.draft_file(draft_id, kind),
-            media_type="video/mp4" if kind == "video" else "image/jpeg",
-        )
+    def get_media(draft_id: str, kind: Literal["video", "thumbnail"], download: bool = False) -> Response:
+        return dashboard.send_media(draft_id, kind, download)
 
     if is_hosted():
         # There is no Firefox, users download their videos

@@ -125,7 +125,8 @@ def test_a_draft_is_edited_and_published(page, monkeypatch):
     page.click("Publish now")
 
     page.wait_for("h2", "Published")
-    assert page.find("a", "Open on YouTube")[0].get_attribute("href") == "https://www.youtube.com/watch?v=abc"
+    # In one step, the page may be drawn again after each one
+    page.wait_for('a[href="https://www.youtube.com/watch?v=abc"]', "Open on YouTube")
     assert (youtube.instances[-1].visibility, youtube.instances[-1].metadata["title"]) == ("private", "Better cats")
 
 

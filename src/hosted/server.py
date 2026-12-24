@@ -22,7 +22,8 @@ from pydantic import BaseModel, Field
 
 from hosted.limits import Limits
 from hosted.mail import Mailer, MailError, write_link_mail
-from hosted.rates import DAY, RateLimiter
+from hosted.rates import DAY
+from hosted.storage import Storage
 from hosted.store import SESSION_SECONDS, Store, StoreError, clean_email, get_mailbox
 from hosted.workspace import HostedAccess, Server, Workspaces, describe_server
 from web.security import Guard
@@ -105,21 +106,20 @@ def get_networks(address: str) -> list[tuple[str, int]]:
 
 
 def _add_public_routes(
-    app: FastAPI, limits: Limits, store: Store, mailer: Mailer, rates: RateLimiter
+    app: FastAPI, server: Server, mailer: Mailer
 ) -> None:
     """
     Adds signing up and logging in.
 
     Args:
         app (FastAPI): The application
-        limits (Limits): The settings of the server
-        store (Store): The users
+        server (Server): What all dashboards share
         mailer (Mailer): Sends the links
-        rates (RateLimiter): Counts tries and emails
 
     Returns:
         None
     """
+    limits, store, rates = server.limits, server.store, server.rates
 
     def log_in(user_id: str, request: Request) -> JSONResponse:
         # Others who guess passwords for this account do not lock its owner out
@@ -141,7 +141,7 @@ def _add_public_routes(
     def get_session() -> JSONResponse:
         return JSONResponse(
             {"needs_login": True, "is_logged_in": False, "token": "",
-             "hosted": {**describe_server(limits), "email": "", "usage": None}},
+             "hosted": {**describe_server(server), "email": "", "usage": None}},
             headers={"Cache-Control": "no-store"},
         )
 
@@ -202,26 +202,27 @@ def _add_public_routes(
 class HostedApp:
     """The ASGI application that sends each request to the right place."""
 
-    def __init__(self, limits: Limits, mailer: Mailer) -> None:
+    def __init__(self, limits: Limits, mailer: Mailer, storage: Storage | None = None) -> None:
         """
         Constructor for HostedApp Class.
 
         Args:
             limits (Limits): The settings of the server
             mailer (Mailer): Sends the links
+            storage (Storage | None): Where finished videos are kept, None for the disk
 
         Returns:
             None
         """
         os.makedirs(limits.data_dir, exist_ok=True)
         self.store = Store(os.path.join(limits.data_dir, "users.db"))
-        self.workspaces = Workspaces(Server(limits, self.store))
-        self._access = HostedAccess(limits, self.store)
+        self.workspaces = Workspaces(Server(limits, self.store, storage))
+        self._access = HostedAccess(limits, self.store, media_origin=self.workspaces.server.media_origin)
 
         self._public = FastAPI(title="MoneyPrinter", docs_url=None, redoc_url=None, openapi_url=None)
         self._public.add_middleware(Guard, access=self._access, max_body_bytes=MAX_BODY_BYTES)
         _add_error_handlers(self._public)
-        _add_public_routes(self._public, limits, self.store, mailer, self.workspaces.server.rates)
+        _add_public_routes(self._public, self.workspaces.server, mailer)
         self._add_pages(limits)
         self._public.mount("/landing", StaticFiles(directory=LANDING_DIR), name="landing")
         self._public.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
@@ -346,13 +347,14 @@ def _tidy_regularly(workspaces: Workspaces, is_stopped: threading.Event) -> None
             return
 
 
-def serve(limits: Limits, mailer: Mailer, host: str, port: int) -> None:
+def serve(limits: Limits, mailer: Mailer, storage: Storage | None, host: str, port: int) -> None:
     """
     Runs the server until it gets SIGTERM.
 
     Args:
         limits (Limits): The settings of the server
         mailer (Mailer): Sends the links
+        storage (Storage | None): Where finished videos are kept, None for the disk
         host (str): The address to listen on
         port (int): The port to listen on
 
@@ -362,7 +364,7 @@ def serve(limits: Limits, mailer: Mailer, host: str, port: int) -> None:
     if sys.platform == "linux":
         # A worker has the same user, but must not read the passwords in this process
         ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
-    app = HostedApp(limits, mailer)
+    app = HostedApp(limits, mailer, storage)
     server = uvicorn.Server(uvicorn.Config(
         app, host=host, port=port, log_level="warning", access_log=False, server_header=False,
         lifespan="off", timeout_graceful_shutdown=3, limit_concurrency=MAX_CONNECTIONS,

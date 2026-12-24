@@ -73,6 +73,32 @@ Set them in `moneyprinter.env`, then run the last command again.
 
 `compose.yaml` also limits the container to 4 cores and 6 GB of memory.
 
+## Emails
+
+Every mail server with SMTP and encryption works. For Amazon SES:
+
+1. Verify your domain under **Identities**, and add the three CNAME records it shows to your DNS.
+2. Ask for production access. Until then, SES only sends to addresses you verified.
+3. Create SMTP credentials under **SMTP settings**, and set `MPV2_SMTP_HOST=email-smtp.<region>.amazonaws.com`, `MPV2_SMTP_PORT=587`, `MPV2_SMTP_USERNAME`, `MPV2_SMTP_PASSWORD` and `MPV2_SMTP_SENDER`.
+
+`sudo docker exec moneyprinter python -m hosted test-mail you@example.com` sends an email.
+
+## Storage for the videos
+
+Without more settings, finished videos stay on the disk of the server. With a bucket, they move there after rendering, and people watch and download them from there. The server creates a link that works for one hour, the bucket itself stays private. Thumbnails and texts stay on the server.
+
+For Cloudflare R2, create a private bucket and an API token with **Object Read & Write** for only this bucket. Then set:
+
+| Variable | Description |
+| --- | --- |
+| `MPV2_STORAGE_ENDPOINT` | `https://<account>.r2.cloudflarestorage.com`, or `https://<account>.eu.r2.cloudflarestorage.com` for a bucket in the EU. Without the name of the bucket. |
+| `MPV2_STORAGE_BUCKET` | The name of the bucket. |
+| `MPV2_STORAGE_ACCESS_KEY` | The Access Key ID of the token. |
+| `MPV2_STORAGE_SECRET_KEY` | The Secret Access Key of the token. |
+| `MPV2_STORAGE_REGION` | `auto`, which is right for R2. For Amazon S3 the region. |
+
+`sudo docker exec moneyprinter python -m hosted test-storage` checks all of it. If the bucket cannot be reached, videos stay on the disk and the server tries again every ten minutes. **Use a bucket for only one server**: videos under `shorts/` that belong to no Short of this server are deleted.
+
 ## The first page
 
 Visitors see `src/hosted/landing/index.html` at `/`, people who are logged in see the app. The app is always at `/app`.
@@ -93,7 +119,7 @@ Update with `git pull`, then `up -d --build` again. Shorts in the queue are lost
 
 ## Data
 
-Everything is in `/var/lib/moneyprinter`: `users.db` with the addresses and the hashes of the passwords, and one folder per user in `users/`. **The API keys of the users are in there as plain text**, because the server needs them to call the services. Only the user of the container can read the folder. Protect the server and its backups accordingly.
+Everything except the videos in a [bucket](#storage-for-the-videos) is in `/var/lib/moneyprinter`: `users.db` with the addresses and the hashes of the passwords, and one folder per user in `users/`. **The API keys of the users are in there as plain text**, because the server needs them to call the services. Only the user of the container can read the folder. Protect the server and its backups accordingly.
 
 You are responsible for the data of the people who sign up, and for what the laws in your country ask of you. The page **What is stored** describes what the software does, change it in `src/web/static/js/hosted.js` if you do something else.
 
