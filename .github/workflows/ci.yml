@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # The same version for processors only, the one for graphics cards is several GB
+      - name: Install PyTorch
+        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+
+      - name: Install the requirements
+        run: python -m pip install -r requirements.txt
+
+      # Before the development tools, which could hide a missing requirement
+      - name: Start the app
+        run: |
+          python src/cli.py --help
+          sed 's/"ollama_model": ""/"ollama_model": "not-used"/' config.example.json > config.json
+          python src/cli.py accounts list --json
+          # Quit, the last entry of the menu
+          echo 7 | python src/main.py
+          rm -r config.json .mp
+
+      - name: Install the development tools
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Test
+        run: python -m pytest -n auto --dist worksteal
