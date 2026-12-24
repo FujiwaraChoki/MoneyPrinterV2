@@ -1,5 +1,6 @@
 """One dashboard per user, on top of the same code that a local installation uses."""
 
+import asyncio
 import json
 import os
 import re
@@ -8,7 +9,7 @@ import sys
 import threading
 import time
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator
 
@@ -21,7 +22,8 @@ import drafts
 from cache import get_accounts
 from config import DEFAULTS, use_data_dir
 from hosted.limits import Limits
-from hosted.render import Slots, run_worker
+from hosted.rates import RateLimiter
+from hosted.render import Slots, WorkError, WorkTimeout, run_worker
 from hosted.store import Store, StoreError
 from web import settings
 from web.jobs import ACTIVE_STATUSES
@@ -48,8 +50,34 @@ FIRST_CONFIG = {
 
 # Every open page needs one request for the progress of the jobs
 MAX_REQUESTS = 40
+# Requests to the API that are answered at the same time. More of them wait, so that one
+# user cannot take all threads of the server.
+MAX_WORKING_REQUESTS = 5
+
+# A guess until measure() looks again
+VIDEO_BYTES = 30 * 10 ** 6
 
 GIGABYTE = 1024 ** 3
+
+
+def get_size(path: str) -> int:
+    """
+    Adds up the size of all files in a folder.
+
+    Args:
+        path (str): The folder
+
+    Returns:
+        size (int): In bytes
+    """
+    total = 0
+    for folder, _, names in os.walk(path):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(folder, name)).st_size
+            except FileNotFoundError:
+                continue
+    return total
 
 
 class HostedAccess(Access):
@@ -119,6 +147,8 @@ class Server:
         """
         self.limits = limits
         self.store = store
+        self.rates = RateLimiter()
+        self.prepares = Slots(limits.prepare_slots)
         self.renders = Slots(limits.render_slots)
         self.posts = Slots(limits.post_slots)
         self.users_dir = os.path.join(limits.data_dir, "users")
@@ -180,14 +210,7 @@ class Server:
         Returns:
             None
         """
-        total = 0
-        for folder, _, names in os.walk(self.users_dir):
-            for name in names:
-                try:
-                    total += os.lstat(os.path.join(folder, name)).st_size
-                except FileNotFoundError:
-                    continue
-        self.used_bytes = total
+        self.used_bytes = get_size(self.users_dir)
 
 
 class HostedDashboard(Dashboard):
@@ -211,6 +234,10 @@ class HostedDashboard(Dashboard):
         self.folder = server.get_folder(user_id)
         self.access = HostedAccess(server.limits, server.store, user_id)
         self.on_delete = on_delete
+        # Whether the Short that is made right now is one of those of today already
+        self._is_counted = False
+        self._listing = threading.Lock()
+        self.working = asyncio.Semaphore(MAX_WORKING_REQUESTS)
         # For hosted.server: requests that are answered right now, and the last one
         self.requests = 0
         self.last_used = time.monotonic()
@@ -251,58 +278,110 @@ class HostedDashboard(Dashboard):
             raise HTTPException(429, "You already have Shorts in the queue. Wait until one is finished.")
         if len(drafts.list_drafts()) + active >= limits.shorts_kept:
             raise HTTPException(429, f"There is room for {limits.shorts_kept} Shorts. Download and delete some first.")
-        if store.get_count(self.user_id, "short") + active >= limits.shorts_per_day:
+        if store.get_count(self.user_id, "short") + active - self._is_counted >= limits.shorts_per_day:
             raise HTTPException(429, f"You can make {limits.shorts_per_day} Shorts per day here. "
                                      "The day starts again at midnight UTC.")
         if store.get_count(self.user_id, "attempt") >= limits.shorts_per_day * ATTEMPTS_PER_SHORT:
             raise HTTPException(429, "Too many tries failed today. Check your keys, and try again tomorrow.")
         if store.get_total("short") >= limits.total_shorts_per_day:
             raise HTTPException(503, "The server has made all the Shorts it can today. Please come back tomorrow.")
-        if self.server.renders.waiting >= limits.total_waiting:
+        if self.server.prepares.waiting + self.server.renders.waiting >= limits.total_waiting:
             raise HTTPException(503, "The queue is full right now. Please try again a little later.")
+        if problem := self._find_missing_room():
+            raise HTTPException(503, problem)
+
+    def _find_missing_room(self) -> str:
+        """
+        Checks if there is room for another video.
+
+        Returns:
+            problem (str): What to tell the user, empty if there is room
+        """
+        limits = self.server.limits
+        if len(drafts.list_drafts()) >= limits.shorts_kept or get_size(self.folder) >= limits.user_megabytes * 10 ** 6:
+            return "You have no room for more Shorts. Download and delete some first."
         if self.server.is_full():
-            raise HTTPException(503, "The server has no room for more videos right now. Please try again later.")
+            return "The server has no room for more videos right now. Please try again later."
+        return ""
+
+    @contextmanager
+    def listing_models(self) -> Iterator[None]:
+        if not self._listing.acquire(blocking=False):
+            raise HTTPException(429, "The models are being loaded already.")
+        try:
+            if not self.server.rates.allow(f"models {self.user_id}", 30, 600):
+                raise HTTPException(429, "Too many requests for the models. Try again in ten minutes.")
+            yield
+        finally:
+            self._listing.release()
 
     def check_new_post(self) -> None:
         limits = self.server.limits
-        if self.server.store.get_count(self.user_id, "post") >= limits.posts_per_day:
+        waiting = sum(job["kind"] == "generate_tweet" and job["status"] == "queued" for job in self.jobs.snapshot())
+        if waiting >= 2:
+            raise HTTPException(429, "Wait until the other posts are written.")
+        if self.server.store.get_count(self.user_id, "post") + waiting >= limits.posts_per_day:
             raise HTTPException(429, f"You can write {limits.posts_per_day} posts per day here.")
 
     def create_short(self, account_id: str, topic: str | None, report: Callable[..., None]) -> dict:
         limits, store = self.server.limits, self.server.store
-        is_counted = False
 
-        def on_wait(ahead: int) -> None:
-            text = "1 Short is" if ahead == 1 else f"{ahead} Shorts are"
-            report("topic", 0.0, f"In the queue, {text} ahead of yours" if ahead else "In the queue, yours is next")
+        def wait_as(stage: str, fraction: float) -> Callable[[int], None]:
+            def on_wait(ahead: int) -> None:
+                text = "1 Short is" if ahead == 1 else f"{ahead} Shorts are"
+                report(stage, fraction, f"In the queue, {text} ahead of yours" if ahead else "In the queue, yours is next")
+            return on_wait
 
-        def on_progress(stage: str, fraction: float, message: str = "") -> None:
-            nonlocal is_counted
-            # The steps before are only requests to the services of the user
-            if stage == "voice" and not is_counted:
-                store.count(self.user_id, "short")
-                is_counted = True
-            report(stage, fraction, message)
+        with self.server.prepares.take(wait_as("topic", 0.0)), ExitStack() as slots:
+            # Some time has passed since check_new_short()
+            if problem := self._find_missing_room():
+                raise WorkError(problem)
+            if not store.reserve(self.user_id, "attempt", limits.shorts_per_day * ATTEMPTS_PER_SHORT, sys.maxsize):
+                raise WorkError("Too many tries failed today. Try again tomorrow.")
+            if not store.reserve(self.user_id, "short", limits.shorts_per_day, limits.total_shorts_per_day):
+                raise WorkError("The Shorts of today are used up. The day starts again at midnight UTC.")
+            self._is_counted = True
 
-        with self.server.renders.take(on_wait):
-            store.count(self.user_id, "attempt")
+            def on_ready() -> int:
+                # The slower services of others must not keep the processor waiting
+                slots.enter_context(self.server.renders.take(wait_as("images", 1.0)))
+                return limits.render_minutes
+
+            is_rendering = False
+
+            def on_progress(stage: str, fraction: float, message: str = "") -> None:
+                nonlocal is_rendering
+                is_rendering = is_rendering or stage == "voice"
+                report(stage, fraction, message)
+
             task = {"kind": "short", "account_id": account_id, "topic": topic, "cores": limits.render_cores}
             try:
-                return run_worker(self.folder, task, on_progress, limits.render_minutes)
+                return run_worker(self.folder, task, on_progress, limits.prepare_minutes, on_ready)
+            except WorkTimeout:
+                # Has used the server longer than a finished Short
+                raise
             except Exception:
-                if is_counted:
+                store.count(self.user_id, "short", -1)
+                raise
+            except BaseException:
+                # Cancelled. That is free as long as only texts and images were made.
+                if not is_rendering:
                     store.count(self.user_id, "short", -1)
                 raise
+            finally:
+                self._is_counted = False
+                self.server.used_bytes += VIDEO_BYTES
 
     def write_post(self, account_id: str, report: Callable[..., None]) -> dict:
         def on_wait(_: int) -> None:
             report("writing", 0.0, "In the queue")
 
         with self.server.posts.take(on_wait):
-            self.server.store.count(self.user_id, "post")
+            if not self.server.store.reserve(self.user_id, "post", self.server.limits.posts_per_day, sys.maxsize):
+                raise WorkError("The posts of today are used up. The day starts again at midnight UTC.")
             report("writing", 0.0, "Writing a post...")
             task = {"kind": "post", "account_id": account_id, "topic": None, "cores": 1}
-            return run_worker(self.folder, task, report, minutes=5)
+            return run_worker(self.folder, task, report, minutes=2)
 
     def delete_old_drafts(self) -> int:
         """
@@ -361,6 +440,8 @@ def _add_user_routes(app: FastAPI, dashboard: HostedDashboard) -> None:
     @app.post("/api/user/delete")
     def delete_user(body: DeleteAccountBody, request: Request) -> dict:
         user = dashboard.server.store.get_user(dashboard.user_id)
+        if not dashboard.server.rates.allow(f"delete {dashboard.user_id}", 5, 3600):
+            raise HTTPException(429, "Too many wrong passwords. Try again in an hour.")
         try:
             dashboard.server.store.check_login(user["email"] if user else "", body.password)
         except StoreError as err:
@@ -388,7 +469,7 @@ class Workspaces:
         self._lock = threading.Lock()
 
     @contextmanager
-    def use(self, user_id: str) -> Iterator[FastAPI | None]:
+    def use(self, user_id: str) -> Iterator[tuple[FastAPI | None, HostedDashboard]]:
         """
         Gets the application of a user. Everything inside of this block works with the
         files of this user.
@@ -398,6 +479,7 @@ class Workspaces:
 
         Returns:
             app (FastAPI | None): The application, None if the user has too many requests
+            dashboard (HostedDashboard): The dashboard behind it
         """
         folder = self.server.get_folder(user_id)
         with use_data_dir(folder):
@@ -415,7 +497,7 @@ class Workspaces:
                 dashboard, app = self._open[user_id]
                 dashboard.requests += 1
             try:
-                yield app if dashboard.requests <= MAX_REQUESTS else None
+                yield (app if dashboard.requests <= MAX_REQUESTS else None), dashboard
             finally:
                 with self._lock:
                     dashboard.requests -= 1

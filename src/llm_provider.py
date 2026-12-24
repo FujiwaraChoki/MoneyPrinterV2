@@ -17,6 +17,7 @@ from config import (
     get_ollama_base_url,
     get_openai_api_key,
     get_openrouter_api_key,
+    is_hosted,
 )
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -268,7 +269,9 @@ def list_models() -> list[str]:
             raise LLMError(str(err)) from err
 
     try:
-        body = _send(provider, "GET", "/models", timeout=30, max_attempts=2)
+        # On a server, a slow service must not keep other people waiting
+        timeout, max_attempts = (8, 1) if is_hosted() else (30, 2)
+        body = _send(provider, "GET", "/models", timeout=timeout, max_attempts=max_attempts)
     except ApiError as err:
         raise LLMError(str(err)) from err
 

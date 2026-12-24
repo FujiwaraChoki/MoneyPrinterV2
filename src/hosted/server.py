@@ -5,12 +5,12 @@ Requests without a login only reach a small application with the page, signing u
 logging in. All others go to the dashboard of the user their session belongs to.
 """
 
+import ctypes
 import ipaddress
 import json
 import os
 import sys
 import threading
-import time
 import traceback
 
 import uvicorn
@@ -22,7 +22,8 @@ from pydantic import BaseModel, Field
 
 from hosted.limits import Limits
 from hosted.mail import Mailer, MailError, write_link_mail
-from hosted.store import SESSION_SECONDS, Store, StoreError, clean_email
+from hosted.rates import DAY, RateLimiter
+from hosted.store import SESSION_SECONDS, Store, StoreError, clean_email, get_mailbox
 from hosted.workspace import HostedAccess, Server, Workspaces, describe_server
 from web.security import Guard
 from web.server import STATIC_DIR, _add_error_handlers
@@ -33,7 +34,14 @@ PUBLIC_PATHS = ("/api/login", "/api/link", "/api/password", "/api/health")
 TIDY_SECONDS = 10 * 60
 STOP_SECONDS = 20
 
-MINUTE, HOUR, DAY = 60, 60 * 60, 24 * 60 * 60
+MINUTE, HOUR = 60, 60 * 60
+
+# An email address and a password need far less
+MAX_BODY_BYTES = 8 * 1024
+# Open connections, most of them wait for news about the jobs
+MAX_CONNECTIONS = 1000
+
+PR_SET_DUMPABLE = 4
 
 
 class LoginBody(BaseModel):
@@ -48,69 +56,6 @@ class LinkBody(BaseModel):
 class PasswordBody(BaseModel):
     token: str = Field(max_length=200)
     password: str = Field(max_length=1000)
-
-
-class RateLimiter:
-    """Counts how often something happened. Forgets everything with a restart."""
-
-    def __init__(self) -> None:
-        """
-        Constructor for RateLimiter Class.
-        """
-        self._times: dict[str, list[float]] = {}
-        self._lock = threading.Lock()
-
-    def is_over(self, key: str, limit: int, seconds: float) -> bool:
-        """
-        Checks a limit without counting.
-
-        Args:
-            key (str): What is counted, e.g. "login 192.0.2.1"
-            limit (int): How often it may happen
-            seconds (float): In which time
-
-        Returns:
-            is_over (bool): True if it happened too often
-        """
-        with self._lock:
-            now = time.monotonic()
-            times = [then for then in self._times.get(key, []) if now - then < seconds]
-            return len(times) >= limit
-
-    def add(self, key: str) -> None:
-        """
-        Counts something.
-
-        Args:
-            key (str): What is counted
-
-        Returns:
-            None
-        """
-        with self._lock:
-            now = time.monotonic()
-            if len(self._times) > 20000:
-                self._times = {
-                    name: times for name, times in self._times.items() if now - times[-1] < DAY
-                }
-            self._times[key] = [*self._times.get(key, [])[-999:], now]
-
-    def allow(self, key: str, limit: int, seconds: float) -> bool:
-        """
-        Counts something if that is still allowed.
-
-        Args:
-            key (str): What is counted
-            limit (int): How often it may happen
-            seconds (float): In which time
-
-        Returns:
-            is_allowed (bool): False if it happened too often
-        """
-        if self.is_over(key, limit, seconds):
-            return False
-        self.add(key)
-        return True
 
 
 def get_address(request: Request) -> str:
@@ -135,7 +80,28 @@ def get_address(request: Request) -> str:
     return str(address)
 
 
-def _add_public_routes(app: FastAPI, limits: Limits, store: Store, mailer: Mailer) -> None:
+def get_networks(address: str) -> list[tuple[str, int]]:
+    """
+    Gets the networks an address belongs to. Providers give their customers a lot of IPv6
+    addresses, often a /56 or /48.
+
+    Args:
+        address (str): What get_address() returned
+
+    Returns:
+        networks (list[tuple[str, int]]): The networks, and how much more than a single
+            address they may do
+    """
+    if ":" not in address:
+        return [(address, 1)]
+    return [(address, 1), *(
+        (str(ipaddress.ip_network(address).supernet(new_prefix=size)), factor) for size, factor in ((56, 2), (48, 4))
+    )]
+
+
+def _add_public_routes(
+    app: FastAPI, limits: Limits, store: Store, mailer: Mailer, rates: RateLimiter
+) -> None:
     """
     Adds signing up and logging in.
 
@@ -144,13 +110,15 @@ def _add_public_routes(app: FastAPI, limits: Limits, store: Store, mailer: Maile
         limits (Limits): The settings of the server
         store (Store): The users
         mailer (Mailer): Sends the links
+        rates (RateLimiter): Counts tries and emails
 
     Returns:
         None
     """
-    rates = RateLimiter()
 
-    def log_in(user_id: str) -> JSONResponse:
+    def log_in(user_id: str, request: Request) -> JSONResponse:
+        # Others who guess passwords for this account do not lock its owner out
+        rates.add(f"known {user_id} {get_address(request)}")
         response = JSONResponse({})
         response.set_cookie(
             HostedAccess(limits, store).get_cookie_name(None), store.create_session(user_id),
@@ -159,7 +127,8 @@ def _add_public_routes(app: FastAPI, limits: Limits, store: Store, mailer: Maile
         return response
 
     @app.get("/api/health")
-    def check_health() -> dict:
+    async def check_health() -> dict:
+        # Not in a thread, they may all be busy
         store.count_users()
         return {"ok": True}
 
@@ -174,8 +143,10 @@ def _add_public_routes(app: FastAPI, limits: Limits, store: Store, mailer: Maile
     @app.post("/api/link")
     def send_link(body: LinkBody, request: Request) -> dict:
         email = clean_email(body.email)
-        if not rates.allow(f"link {get_address(request)}", 5, HOUR):
-            raise HTTPException(429, "Too many emails were sent for you. Try again in an hour.")
+        for network, factor in get_networks(get_address(request)):
+            if not (rates.allow(f"link {network}", 5 * factor, HOUR)
+                    and rates.allow(f"links {network}", 10 * factor, DAY)):
+                raise HTTPException(429, "Too many emails were sent for you. Try again later.")
         # The answer is always the same, so it does not tell who has an account
         user = store.find_user(email)
         if user and user["is_blocked"]:
@@ -185,7 +156,8 @@ def _add_public_routes(app: FastAPI, limits: Limits, store: Store, mailer: Maile
             raise HTTPException(503, "There is no room for new accounts right now.")
         if not rates.allow(f"link {recipient}", 3, HOUR):
             return {}
-        if not rates.allow("link", limits.emails_per_day, DAY):
+        # Two limits, so that many who sign up do not keep users from a new password
+        if not rates.allow("link to a user" if user else "link to somebody new", limits.emails_per_day, DAY):
             raise HTTPException(503, "No more emails can be sent today. Please try again tomorrow.")
 
         url = f"{limits.public_url}/#/password/{store.create_link(recipient)}"
@@ -201,21 +173,25 @@ def _add_public_routes(app: FastAPI, limits: Limits, store: Store, mailer: Maile
         if not rates.allow(f"password {get_address(request)}", 20, HOUR):
             raise HTTPException(429, "Too many tries. Try again in an hour.")
         user_id, _ = store.use_link(body.token, body.password, limits.max_users)
-        return log_in(user_id)
+        return log_in(user_id, request)
 
     @app.post("/api/login")
     def check_login(body: LoginBody, request: Request) -> JSONResponse:
-        email = body.email.strip().lower()
-        keys = ((f"login {get_address(request)}", 10, 10 * MINUTE), (f"login {email}", 100, HOUR))
-        if any(rates.is_over(*key) for key in keys):
-            raise HTTPException(429, "Too many wrong passwords. Wait ten minutes and try again.")
+        address, mailbox = get_address(request), get_mailbox(body.email.strip().lower())
+        user = store.find_user(mailbox)
+        # Counted before the password is checked, which takes a while, and only kept if it is wrong
+        keys = [(f"login {network}", 10 * factor, 10 * MINUTE) for network, factor in get_networks(address)]
+        if not (user and rates.is_over(f"known {user['id']} {address}", 1, 30 * DAY)):
+            keys.append((f"login {mailbox}", 100, HOUR))
+        if not all([rates.allow(*key) for key in keys]):
+            raise HTTPException(429, "Too many wrong passwords. Wait a while, or use the link for a forgotten one.")
         try:
-            user_id = store.check_login(email, body.password)
+            user_id = store.check_login(body.email, body.password)
         except StoreError as err:
-            for key, _, _ in keys:
-                rates.add(key)
             raise HTTPException(401, str(err)) from err
-        return log_in(user_id)
+        for key, _, _ in keys:
+            rates.take_back(key)
+        return log_in(user_id, request)
 
 
 class HostedApp:
@@ -238,9 +214,9 @@ class HostedApp:
         self._access = HostedAccess(limits, self.store)
 
         self._public = FastAPI(title="MoneyPrinter", docs_url=None, redoc_url=None, openapi_url=None)
-        self._public.add_middleware(Guard, access=self._access)
+        self._public.add_middleware(Guard, access=self._access, max_body_bytes=MAX_BODY_BYTES)
         _add_error_handlers(self._public)
-        _add_public_routes(self._public, limits, self.store, mailer)
+        _add_public_routes(self._public, limits, self.store, mailer, self.workspaces.server.rates)
         self._public.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
     async def __call__(self, scope, receive, send) -> None:
@@ -266,11 +242,15 @@ class HostedApp:
             await self._public(scope, receive, send)
             return
 
-        with self.workspaces.use(user_id) as app:
+        with self.workspaces.use(user_id) as (app, dashboard):
             if app is None:
                 await self._refuse(send, 429, "Too many open pages. Close some and reload this one.", "busy")
                 return
-            await app(scope, receive, send)
+            if path.startswith("/media/") or path == "/api/events":
+                await app(scope, receive, send)
+                return
+            async with dashboard.working:
+                await app(scope, receive, send)
 
     def _read_session(self, scope) -> str:
         """
@@ -346,10 +326,13 @@ def serve(limits: Limits, mailer: Mailer, host: str, port: int) -> None:
     Returns:
         None
     """
+    if sys.platform == "linux":
+        # A worker has the same user, but must not read the passwords in this process
+        ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
     app = HostedApp(limits, mailer)
     server = uvicorn.Server(uvicorn.Config(
         app, host=host, port=port, log_level="warning", access_log=False, server_header=False,
-        lifespan="off", timeout_graceful_shutdown=3,
+        lifespan="off", timeout_graceful_shutdown=3, limit_concurrency=MAX_CONNECTIONS,
     ))
     app.workspaces.is_stopping = lambda: server.should_exit
     is_stopped = threading.Event()

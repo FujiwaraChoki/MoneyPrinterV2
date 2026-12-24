@@ -48,8 +48,11 @@ class Limits:
     render_slots: int = 1
     # Processor cores for one video. It also runs with a low priority.
     render_cores: int = 3
-    render_minutes: int = 25
-    # Posts are only a request to the language model
+    render_minutes: int = 10
+    # Texts and images only wait for the services of the user, so several users can do that
+    # at the same time
+    prepare_slots: int = 4
+    prepare_minutes: int = 5
     post_slots: int = 2
 
     # Per user
@@ -58,6 +61,7 @@ class Limits:
     shorts_waiting: int = 2
     shorts_kept: int = 10
     accounts: int = 10
+    user_megabytes: int = 1000
     days_kept: int = 7
 
     # For all users together
@@ -66,6 +70,7 @@ class Limits:
     total_gigabytes: int = 20
     # Nothing new is made if the disk of the server has less than this
     free_gigabytes: int = 10
+    # For people who sign up. Users who forgot their password have as many again.
     emails_per_day: int = 200
 
     @property

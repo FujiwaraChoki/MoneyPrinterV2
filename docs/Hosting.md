@@ -52,21 +52,24 @@ Set them in `moneyprinter.env`, then run the last command again.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `MPV2_MAX_USERS` | `500` | Nobody can sign up after that. |
-| `MPV2_RENDER_SLOTS` | `1` | Shorts that are made at the same time. The others wait in a queue. |
+| `MPV2_RENDER_SLOTS` | `1` | Shorts that are rendered at the same time. The others wait in a queue. |
 | `MPV2_RENDER_CORES` | `3` | Processor cores for one Short. It runs with a low priority. |
-| `MPV2_RENDER_MINUTES` | `25` | A Short that takes longer is stopped. |
+| `MPV2_RENDER_MINUTES` | `10` | Voice, captions and rendering of one Short. It is stopped if it takes longer. |
+| `MPV2_PREPARE_SLOTS` | `4` | Shorts whose texts and images are made at the same time. That only waits for the services of the users. |
+| `MPV2_PREPARE_MINUTES` | `5` | How long that may take. |
 | `MPV2_POST_SLOTS` | `2` | Posts that are written at the same time. |
-| `MPV2_SHORTS_PER_DAY` | `3` | Per user. Days start at midnight UTC, and failed Shorts do not count. |
+| `MPV2_SHORTS_PER_DAY` | `3` | Per user. Days start at midnight UTC, and failed Shorts do not count, except if they took too long. |
 | `MPV2_POSTS_PER_DAY` | `30` | Per user. |
 | `MPV2_SHORTS_WAITING` | `2` | Unfinished Shorts per user. |
 | `MPV2_SHORTS_KEPT` | `10` | Finished Shorts per user. |
+| `MPV2_USER_MEGABYTES` | `1000` | The files of one user. |
 | `MPV2_ACCOUNTS` | `10` | YouTube and X accounts per user. |
 | `MPV2_DAYS_KEPT` | `7` | Then a Short is deleted. |
 | `MPV2_TOTAL_SHORTS_PER_DAY` | `40` | For all users together. |
 | `MPV2_TOTAL_WAITING` | `20` | The length of the queue. |
 | `MPV2_TOTAL_GIGABYTES` | `20` | The files of all users. |
 | `MPV2_FREE_GIGABYTES` | `10` | Nothing new is made if the disk has less space than this. |
-| `MPV2_EMAILS_PER_DAY` | `200` | For all users together. |
+| `MPV2_EMAILS_PER_DAY` | `200` | To people who sign up, and as many again to users who forgot their password. |
 
 `compose.yaml` also limits the container to 4 cores and 6 GB of memory.
 

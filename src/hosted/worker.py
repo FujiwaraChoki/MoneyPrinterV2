@@ -2,8 +2,9 @@
 Makes one Short or post for one user, in a process of its own: "python -m hosted.worker".
 
 The speech and video libraries need a lot of memory, which is free again once this ends.
-Reads the task as JSON from the standard input, and writes one JSON object per line: the
-progress, and at last the result or the error.
+Reads the task as one line of JSON from the standard input, and writes one JSON object per
+line: the progress, and at last the result or the error. Before the part that needs the
+processor, it writes "ready" and waits until the server lets it continue.
 """
 
 import json
@@ -11,6 +12,9 @@ import os
 import sys
 
 from typing import TextIO
+
+# About a minute. A video without an end would keep everybody else waiting.
+MAX_SCRIPT_LENGTH = 1000
 
 # Programs of other people on the same server come first
 PRIORITY = 15
@@ -45,11 +49,21 @@ def _work(task: dict, send) -> dict:
     """
     # Takes seconds, and must not happen before the limits are set
     import pipeline
+    import storyboard
 
+    storyboard.MAX_SCRIPT_LENGTH = MAX_SCRIPT_LENGTH
     if task["kind"] == "post":
         return {"text": pipeline.generate_tweet(task["account_id"])}
 
+    may_render = False
+
     def report(stage: str, fraction: float, message: str = "") -> None:
+        nonlocal may_render
+        if stage == "voice" and not may_render:
+            send({"ready": True})
+            if not sys.stdin.readline():
+                raise SystemExit("The server is gone")
+            may_render = True
         send({"progress": [stage, fraction, message]})
 
     draft = pipeline.create_short(task["account_id"], topic=task["topic"], on_progress=report)
@@ -81,7 +95,7 @@ def main() -> int:
     def send(message: dict) -> None:
         channel.write(f"{json.dumps(message)}\n")
 
-    task = json.loads(sys.stdin.read())
+    task = json.loads(sys.stdin.readline())
     _calm_down(task["cores"])
     try:
         send({"result": _work(task, send)})

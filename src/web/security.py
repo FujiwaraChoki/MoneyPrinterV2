@@ -6,6 +6,7 @@ website in the browser of the user can send requests to. So a request must name 
 computer as its host (against DNS rebinding), and one that changes something must come
 from the dashboard itself and carry the token of this start.
 """
+import asyncio
 import hmac
 import ipaddress
 import json
@@ -26,6 +27,7 @@ LOGIN_LOCK_SECONDS = 60
 
 # The longest text a user can send is a video description of 5000 characters
 MAX_BODY_BYTES = 256 * 1024
+BODY_SECONDS = 20
 
 SAFE_METHODS = ("GET", "HEAD")
 TOKEN_HEADER = "x-mpv2-token"
@@ -326,19 +328,21 @@ class Guard:
     without BaseHTTPMiddleware, which does not work well with endless event streams.
     """
 
-    def __init__(self, app, access: Access) -> None:
+    def __init__(self, app, access: Access, max_body_bytes: int = MAX_BODY_BYTES) -> None:
         """
         Constructor for Guard Class.
 
         Args:
             app (ASGIApp): The application to protect
             access (Access): The rules
+            max_body_bytes (int): The largest request
 
         Returns:
             None
         """
         self._app = app
         self._access = access
+        self._max_body_bytes = max_body_bytes
 
     async def __call__(self, scope, receive, send) -> None:
         """
@@ -375,7 +379,12 @@ class Guard:
         try:
             self._check(scope)
             if scope["method"] not in SAFE_METHODS:
-                receive = await self._read_body(receive)
+                # Unfinished requests would fill the memory
+                async with asyncio.timeout(BODY_SECONDS):
+                    receive = await self._read_body(receive)
+        except TimeoutError:
+            await self._refuse(send_with_headers, Refused(408, "The request took too long. Please try again."))
+            return
         except Refused as refusal:
             await self._refuse(send_with_headers, refusal)
             return
@@ -482,7 +491,7 @@ class Guard:
             if message["type"] == "http.disconnect":
                 break
             body += message.get("body", b"")
-            if len(body) > MAX_BODY_BYTES:
+            if len(body) > self._max_body_bytes:
                 raise Refused(413, "That is too much text.")
             if not message.get("more_body"):
                 break

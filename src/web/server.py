@@ -11,7 +11,7 @@ import threading
 import webbrowser
 
 from datetime import datetime
-from typing import Callable, Literal
+from typing import Callable, Iterator, Literal
 
 import uvicorn
 
@@ -152,9 +152,22 @@ class Dashboard:
         self.jobs = JobQueue(settings.explain)
         self.access = Access(host, self._get_password)
         self.is_stopping: Callable[[], bool] = lambda: False
+        # Held from checking a limit until the work is in the queue
+        self.adding = threading.Lock()
         # The last attempt to sign in with ChatGPT
         self.chatgpt_login: chatgpt.Login | None = None
         self._last_password = settings.get_password()
+
+    @contextlib.contextmanager
+    def listing_models(self) -> Iterator[None]:
+        """
+        Is entered while the models of a service are requested. The hosted version
+        refuses if that happens too often.
+
+        Returns:
+            None
+        """
+        yield
 
     def _get_password(self) -> str:
         """
@@ -445,15 +458,16 @@ def _add_draft_routes(app: FastAPI, dashboard: Dashboard) -> None:
     def create_short(body: ShortBody) -> dict:
         account = dashboard.find_account("youtube", body.account_id)
         topic = body.topic.strip() or None
-        dashboard.check_new_short()
-
-        return dashboard.submit(Job(
+        job = Job(
             kind="create_short",
             label=topic or "Surprise me",
             work=lambda report: dashboard.create_short(account["id"], topic, report),
             account_id=account["id"],
             account_name=account["nickname"],
-        ))
+        )
+        with dashboard.adding:
+            dashboard.check_new_short()
+            return dashboard.submit(job)
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel_job(job_id: str) -> dict:
@@ -576,15 +590,16 @@ def _add_post_routes(app: FastAPI, dashboard: Dashboard) -> None:
     @app.post("/api/posts/generate")
     def generate_post(body: GeneratePostBody) -> dict:
         account = dashboard.find_account("twitter", body.account_id)
-        dashboard.check_new_post()
-
-        return dashboard.submit(Job(
+        job = Job(
             kind="generate_tweet",
             label=account["subject"],
             work=lambda report: dashboard.write_post(account["id"], report),
             account_id=account["id"],
             account_name=account["nickname"],
-        ))
+        )
+        with dashboard.adding:
+            dashboard.check_new_post()
+            return dashboard.submit(job)
 
     if is_hosted():
         return
@@ -633,8 +648,9 @@ def _add_account_routes(app: FastAPI, dashboard: Dashboard) -> None:
 
     @app.post("/api/accounts/{platform}")
     def create_account(platform: Literal["youtube", "twitter"], body: ValuesBody) -> dict:
-        dashboard.check_new_account()
-        return account_forms.create_account(platform, body.values)
+        with dashboard.adding:
+            dashboard.check_new_account()
+            return account_forms.create_account(platform, body.values)
 
     @app.patch("/api/accounts/{platform}/{account_id}")
     def edit_account(
@@ -741,7 +757,8 @@ def _add_settings_routes(app: FastAPI, dashboard: Dashboard) -> None:
         from llm_provider import LLMError, list_models
 
         try:
-            return {"models": list_models(), "error": ""}
+            with dashboard.listing_models():
+                return {"models": list_models(), "error": ""}
         except LLMError as err:
             return {"models": [], "error": settings.redact(str(err))}
 

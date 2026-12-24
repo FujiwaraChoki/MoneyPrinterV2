@@ -93,6 +93,7 @@ It can publish and it stores API keys. Every request must name this computer in 
 `src/hosted/` runs the same dashboard for many users who sign up by email. `server.py` finds the user of a request, `workspace.py` opens one `Dashboard` per user, `render.py` runs `worker.py` as a subprocess, one video at a time for everybody, `store.py` keeps the users in SQLite and `limits.py` what the operator sets.
 - Every user has a folder like a local installation. All paths go through `config.get_data_dir()`, which `use_data_dir()` sets per request. In the hosted version it raises an error without a user, so that nothing is ever read from the wrong folder. Never build a path from `ROOT_DIR` for something that belongs to a user, and start threads with the current context
 - `config.is_hosted()` turns off everything that reaches into the server: Firefox, publishing, schedules, own server addresses, Ollama, API keys from the environment. New settings do not appear there until they are in `HOSTED_KEYS`
+- Strangers use it. Check a limit and use it up in one step (`Store.reserve()`, `Dashboard.adding`), never let the service of one user hold a thread or the render slot, and limit everything that works without a login
 - ChatGPT plans are not available there. OpenAI only allows them in apps that run on the computer of the user
 
 ## Adding a setting

@@ -31,6 +31,10 @@ class WorkError(RuntimeError):
     """Raised when something could not be made. The message is shown to the user."""
 
 
+class WorkTimeout(WorkError):
+    """Raised when something took too long."""
+
+
 class Slots:
     """Lets a few jobs run at a time. The others wait in the order they came."""
 
@@ -146,26 +150,32 @@ def _remove_leftovers(data_dir: str) -> None:
                 shutil.rmtree(os.path.join(output_dir, name), ignore_errors=True)
 
 
-def _read_messages(process: subprocess.Popen, report: Callable[..., None], deadline: float) -> dict:
+def _read_messages(
+    process: subprocess.Popen, report: Callable[..., None], minutes: int, on_ready: Callable[[], int]
+) -> dict:
     """
     Follows a worker until it ends.
 
     Args:
         process (subprocess.Popen): The worker
         report (Callable): Gets the stage, its fraction and a message. May raise to stop.
-        deadline (float): When to give up, in the time of time.monotonic()
+        minutes (int): How long the first part may take
+        on_ready (Callable): Called when the worker wants to start the second part. Returns
+            how many minutes that may take.
 
     Returns:
         message (dict): The last message with "result" or "error", empty if there is none
 
     Raises:
-        WorkError: If it takes too long
+        WorkTimeout: If it takes too long
     """
+    deadline = time.monotonic() + minutes * 60
     last, answer, buffer = None, {}, b""
     descriptor = process.stdout.fileno()
     while True:
         if time.monotonic() > deadline:
-            raise WorkError("This took too long and was stopped. Try a shorter topic.")
+            raise WorkTimeout("This took too long and was stopped. If the service for texts or images is slow, "
+                              "choose another one in Settings.")
 
         is_ready, _, _ = select.select([descriptor], [], [], CHECK_SECONDS)
         if not is_ready:
@@ -183,11 +193,19 @@ def _read_messages(process: subprocess.Popen, report: Callable[..., None], deadl
             if "progress" in message:
                 last = message["progress"]
                 report(*last)
+            elif "ready" in message:
+                deadline = time.monotonic() + on_ready() * 60
+                with suppress(BrokenPipeError):
+                    process.stdin.write(b"go\n")
+                    process.stdin.flush()
             else:
                 answer = message
 
 
-def run_worker(data_dir: str, task: dict, report: Callable[..., None], minutes: int) -> dict:
+def run_worker(
+    data_dir: str, task: dict, report: Callable[..., None], minutes: int,
+    on_ready: Callable[[], int] = lambda: 1,
+) -> dict:
     """
     Makes something in a process of its own.
 
@@ -196,6 +214,7 @@ def run_worker(data_dir: str, task: dict, report: Callable[..., None], minutes: 
         task (dict): See hosted.worker
         report (Callable): Gets the stage, its fraction and a message. May raise to stop.
         minutes (int): When to give up
+        on_ready (Callable): See _read_messages()
 
     Returns:
         result (dict): The result
@@ -223,20 +242,23 @@ def run_worker(data_dir: str, task: dict, report: Callable[..., None], minutes: 
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, start_new_session=True,
             )
             with suppress(BrokenPipeError):
-                process.stdin.write(json.dumps(task).encode())
-                process.stdin.close()
-            answer = _read_messages(process, report, time.monotonic() + minutes * 60)
+                process.stdin.write(json.dumps(task).encode() + b"\n")
+                process.stdin.flush()
+            answer = _read_messages(process, report, minutes, on_ready)
             exit_code = process.wait(STOP_SECONDS * 6)
         finally:
             if process is not None:
                 _stop(process)
                 process.stdout.close()
+                with suppress(BrokenPipeError):
+                    process.stdin.close()
             _remove_leftovers(data_dir)
 
         if "result" in answer:
             return answer["result"]
         if "error" in answer:
-            raise WorkError(answer["error"])
+            # Where the files are is nothing for the page
+            raise WorkError(answer["error"].replace(f"{data_dir}/", "").replace(data_dir, ""))
 
         log.seek(0)
         text = log.read().decode("utf-8", "replace")[-LOG_CHARACTERS:]

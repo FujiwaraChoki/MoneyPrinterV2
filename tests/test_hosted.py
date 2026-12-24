@@ -1,4 +1,5 @@
 """The hosted version: who gets in, that users never see each other, and the limits."""
+import asyncio
 import json
 import os
 import re
@@ -22,7 +23,7 @@ from config import ConfigError, get_data_dir, use_data_dir
 from hosted import render, workspace
 from hosted.limits import Limits, LimitsError, load_limits
 from hosted.mail import Mailer, MailError
-from hosted.render import Slots, WorkError, run_worker
+from hosted.render import Slots, WorkError, WorkTimeout, run_worker
 from hosted.server import HostedApp, get_address
 from hosted.store import Store, StoreError, clean_email, get_mailbox
 from web.jobs import JobCancelled
@@ -119,16 +120,19 @@ def finish(monkeypatch):
     gate = threading.Event()
     gate.set()
 
-    def run(data_dir, task, report, minutes):
+    def run(data_dir, task, report, minutes, on_ready=None):
         assert get_data_dir() == data_dir
         if task["kind"] == "post":
             return {"text": f"A post by {os.path.basename(data_dir)[:4]}"}
         report("topic", 0.0, "Thinking...")
         while not gate.wait(0.02):
             report("topic", 0.0, "Thinking...")
-        report("voice", 0.0, "Speaking...")
         if task["topic"] == "broken":
             raise WorkError("The groq_api_key in config.json is wrong.")
+        if task["topic"] == "slow":
+            raise WorkTimeout("Too slow")
+        assert on_ready() > 0
+        report("voice", 0.0, "Speaking...")
         video = os.path.join(data_dir, "finished.mp4")
         with open(video, "wb") as file:
             file.write(b"video of " + os.path.basename(data_dir).encode())
@@ -257,12 +261,72 @@ def test_guessing_and_flooding_is_slowed_down(app, inbox):
 
     for _ in range(4):
         assert visitor.post("/api/link", {"email": "ann@example.com"}).status_code == 200
+    # One address gets three per hour, whoever asks for them
     assert len(inbox.mails) == 3
     assert [visitor.post("/api/link", {"email": f"b{i}@example.com"}).status_code for i in range(2)] == [200, 429]
 
 
+def test_nobody_can_lock_out_somebody_else(app, inbox, join):
+    ann = join(app)
+    ann.post("/api/logout")
+    for number in range(100):
+        guess = {"email": f"ann+{number}@example.com", "password": "wrong password"}
+        assert Visitor(app, f"198.51.100.{number}").post("/api/login", guess).status_code == 401
+    # Other names of the mailbox do not help to guess more often
+    right = {"email": "ann+x@example.com", "password": PASSWORD}
+    assert Visitor(app, "203.0.113.5").post("/api/login", right).status_code == 429
+    assert ann.post("/api/login", {"email": "ann@example.com", "password": PASSWORD}).status_code == 200
+
+
+def test_the_right_password_does_not_use_up_tries(app, join):
+    ann = join(app)
+    for _ in range(12):
+        assert ann.post("/api/login", {"email": "ann@example.com", "password": PASSWORD}).status_code == 200
+
+
+def test_people_who_sign_up_do_not_use_up_the_emails_of_users(make_app, inbox, join):
+    app = make_app(emails_per_day=3)
+    join(app)
+    codes = [Visitor(app, f"192.0.2.{i + 20}").post("/api/link", {"email": f"x{i}@example.com"}).status_code for i in range(4)]
+    assert codes == [200, 200, 503, 503]
+    assert Visitor(app, "192.0.2.50").post("/api/link", {"email": "ann@example.com"}).status_code == 200
+    assert inbox.mails[-1][0] == "ann@example.com"
+
+
+def test_a_large_ipv6_network_is_limited_too(app):
+    codes = [
+        Visitor(app, f"2001:db8:1:{i:x}::1").post("/api/link", {"email": f"x{i}@example.com"}).status_code
+        for i in range(12)
+    ]
+    assert codes == [200] * 10 + [429] * 2
+
+
+def test_large_and_unfinished_requests_are_refused(app, monkeypatch):
+    visitor = Visitor(app)
+    assert visitor.post("/api/login", {"email": "a@example.com", "password": "x" * 9000}).status_code == 413
+
+    monkeypatch.setattr("web.security.BODY_SECONDS", 0.05)
+    sent = []
+
+    async def receive():
+        if not sent:
+            sent.append(None)
+            return {"type": "http.request", "body": b"{", "more_body": True}
+        await asyncio.sleep(5)
+
+    async def send(message):
+        sent.append(message)
+
+    headers = {"host": "mp.example.com", "origin": URL, "content-type": "application/json"}
+    asyncio.run(app({
+        "type": "http", "method": "POST", "path": "/api/login", "raw_path": b"/api/login", "query_string": b"",
+        "headers": [(key.encode(), value.encode()) for key, value in headers.items()],
+    }, receive, send))
+    assert sent[1]["status"] == 408
+
+
 def test_the_number_of_users_and_emails_is_limited(make_app, inbox, join):
-    app = make_app(max_users=1, emails_per_day=3)
+    app = make_app(max_users=1, emails_per_day=2)
     join(app)
     assert Visitor(app, "192.0.2.2").post("/api/link", {"email": "bob@example.com"}).status_code == 503
     for _ in range(2):
@@ -384,6 +448,21 @@ def test_one_user_cannot_take_all_connections(app, join, monkeypatch):
     assert ann.get("/api/drafts").status_code == 200
 
 
+def test_one_slow_service_does_not_keep_others_waiting(app, join, monkeypatch):
+    ann, bob = join(app), join(app, "bob@example.com", "192.0.2.2")
+    gate = threading.Event()
+    monkeypatch.setattr("llm_provider.list_models", lambda: gate.wait(5) and [])
+    first = threading.Thread(target=ann.get, args=("/api/models",))
+    first.start()
+    wait_until(lambda: get_dashboard(app)._listing.locked())
+    assert ann.get("/api/models").status_code == 429
+    assert bob.get("/api/settings").status_code == 200
+    gate.set()
+    first.join()
+    codes = [ann.get("/api/models").status_code for _ in range(31)]
+    assert codes[0] == 200 and codes[-1] == 429
+
+
 # What the hosted version cannot do
 
 
@@ -444,21 +523,86 @@ def test_a_failed_short_does_not_count_but_not_endlessly(make_app, join, finish)
     assert "Too many tries" in make_short(ann, channel).json()["error"]
 
 
+def test_requests_at_the_same_time_do_not_get_around_the_limits(app, join, finish):
+    ann = join(app)
+    channel = add_channel(ann)
+    dashboard = get_dashboard(app)
+    finish.clear()
+    # Slow enough that without a lock, all of them would be checked first
+    check = dashboard.check_new_short
+    dashboard.check_new_short = lambda: (check(), time.sleep(0.05))
+    codes = []
+    threads = [threading.Thread(target=lambda: codes.append(make_short(ann, channel).status_code)) for _ in range(5)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(codes) == [200, 200, 429, 429, 429]
+    finish.set()
+    wait_for_jobs(app)
+
+
+def test_the_limits_are_checked_again_when_it_is_the_turn(app, join, finish):
+    ann = join(app)
+    channel = add_channel(ann)
+    finish.clear()
+    assert [make_short(ann, channel).status_code for _ in range(2)] == [200, 200]
+    wait_until(lambda: app.store.get_total("short") == 1)
+    app.workspaces.server.used_bytes = 100 * 1024 ** 3
+    finish.set()
+    second, first = wait_for_jobs(app)
+    assert (first["status"], second["status"]) == ("done", "failed")
+    assert "no room for more videos" in second["error"] and app.store.get_total("short") == 1
+
+
+def test_a_reservation_is_one_step(tmp_path):
+    store = Store(str(tmp_path / "users.db"))
+    results = []
+    threads = [
+        threading.Thread(target=lambda user=user: results.append(store.reserve(user, "short", 3, 5)))
+        for user in "ab" for _ in range(10)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sum(results) == store.get_total("short") == 5
+    assert max(store.get_count(user, "short") for user in "ab") == 3
+    store.close()
+
+
+def test_a_short_that_took_too_long_counts(app, join, finish):
+    ann = join(app)
+    channel = add_channel(ann)
+    make_short(ann, channel, "slow")
+    assert wait_for_jobs(app)[0]["status"] == "failed"
+    assert ann.get("/api/usage").json()["shorts_today"] == 1
+
+
+def test_one_user_has_limited_space(make_app, join, finish):
+    app = make_app(user_megabytes=1)
+    ann = join(app)
+    channel = add_channel(ann)
+    with open(os.path.join(get_dashboard(app).folder, "output", "large"), "wb") as file:
+        file.write(b"0" * 1_100_000)
+    assert "no room" in make_short(ann, channel).json()["error"]
+
+
 def test_only_a_few_may_wait(make_app, join, finish):
-    app = make_app(shorts_waiting=2, total_waiting=1)
+    app = make_app(shorts_waiting=2, total_waiting=1, prepare_slots=1)
     ann, bob, cem = (join(app, f"{name}@example.com", f"192.0.2.{i}") for i, name in enumerate(("ann", "bob", "cem")))
     channels = [add_channel(visitor) for visitor in (ann, bob, cem)]
     finish.clear()
     assert [make_short(ann, channels[0]).status_code for _ in range(3)] == [200, 200, 429]
-    wait_until(lambda: get_dashboard(app).jobs.running() is not None and app.workspaces.server.renders.waiting == 0)
+    wait_until(lambda: get_dashboard(app).jobs.running() is not None and app.workspaces.server.prepares.waiting == 0)
     assert make_short(bob, channels[1]).status_code == 200
-    wait_until(lambda: app.workspaces.server.renders.waiting == 1)
+    wait_until(lambda: app.workspaces.server.prepares.waiting == 1)
     assert make_short(cem, channels[2]).status_code == 503
 
     job = get_dashboard(app, "bob@example.com").jobs.running()
     wait_until(lambda: get_dashboard(app, "bob@example.com").jobs.running()["message"] == "In the queue, yours is next")
     assert bob.post(f"/api/jobs/{job['id']}/cancel").status_code == 200
-    wait_until(lambda: app.workspaces.server.renders.waiting == 0)
+    wait_until(lambda: app.workspaces.server.prepares.waiting == 0)
     finish.set()
     wait_for_jobs(app)
 
@@ -530,7 +674,9 @@ def test_deleting_the_account(app, join, finish):
     assert os.stat(folder).st_mode & 0o777 == 0o700
     assert os.stat(os.path.join(folder, "config.json")).st_mode & 0o777 == 0o600
 
-    assert ann.post("/api/user/delete", {"password": "wrong password"}).status_code == 403
+    for expected in (403, 403, 403, 403, 403, 429):
+        assert ann.post("/api/user/delete", {"password": "wrong password"}).status_code == expected
+    app.workspaces.server.rates.__init__()
     assert os.path.isdir(folder)
     assert ann.post("/api/user/delete", {"password": PASSWORD}).status_code == 200
     assert not os.path.exists(folder)
@@ -605,17 +751,17 @@ def is_running(pid):
 
 WORKER = """
 import json, os, subprocess, sys, time
-task = json.loads(sys.stdin.read())
+task = json.loads(sys.stdin.readline())
 def send(message): print(json.dumps(message), flush=True)
 """
 
 
-def run_code(tmp_path, monkeypatch, code, report=lambda *_: None, minutes=1):
+def run_code(tmp_path, monkeypatch, code, report=lambda *_: None, minutes=1, **options):
     monkeypatch.setattr(render, "COMMAND", (sys.executable, "-c", WORKER + code))
     monkeypatch.setattr(render, "STOP_SECONDS", 1)
     for name in (".mp", "output"):
         (tmp_path / name).mkdir(exist_ok=True)
-    return run_worker(str(tmp_path), {"kind": "short", "cores": 1}, report, minutes)
+    return run_worker(str(tmp_path), {"kind": "short", "cores": 1}, report, minutes, **options)
 
 
 def test_a_worker_does_not_get_the_secrets_of_the_server(tmp_path, monkeypatch):
@@ -635,6 +781,21 @@ def test_the_messages_of_a_worker(tmp_path, monkeypatch, capsys):
     with pytest.raises(WorkError, match="on our side"):
         run_code(tmp_path, monkeypatch, "raise SystemExit('crashed at /secret/place')")
     assert "/secret/place" in capsys.readouterr().err
+
+
+def test_a_worker_waits_for_its_turn_to_render(tmp_path, monkeypatch):
+    code = "send({'ready': True}); send({'result': {'answer': sys.stdin.readline()}})"
+    calls = []
+    result = run_code(tmp_path, monkeypatch, code, on_ready=lambda: calls.append(1) or 1)
+    assert result == {"answer": "go\n"} and calls == [1]
+    with pytest.raises(WorkTimeout):
+        run_code(tmp_path, monkeypatch, "send({'ready': True}); time.sleep(60)", on_ready=lambda: 0.01)
+
+
+def test_errors_do_not_show_where_the_files_are(tmp_path, monkeypatch):
+    code = "send({'error': f\"No space for {os.environ['MPV2_DATA_DIR']}/output/x.mp4\"})"
+    with pytest.raises(WorkError, match="^No space for output/x.mp4$"):
+        run_code(tmp_path, monkeypatch, code)
 
 
 def test_a_cancelled_or_slow_worker_ends_with_its_children(tmp_path, monkeypatch):

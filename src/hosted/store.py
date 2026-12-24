@@ -478,6 +478,28 @@ class Store:
             user_id, _today(), kind, change, change,
         )
 
+    def reserve(self, user_id: str, kind: str, limit: int, total: int) -> bool:
+        """
+        Counts something, but only if it is still allowed. One step, so that nothing can
+        happen in between.
+
+        Args:
+            user_id (str): The ID of the user
+            kind (str): For example "short"
+            limit (int): How many one user may have per day, at least 1
+            total (int): How many all users together may have per day
+
+        Returns:
+            is_reserved (bool): False if a limit is reached
+        """
+        day = _today()
+        return self._run(
+            "INSERT INTO usage SELECT ?, ?, ?, 1 "
+            "WHERE (SELECT coalesce(sum(count), 0) FROM usage WHERE day = ? AND kind = ?) < ? "
+            "ON CONFLICT (user_id, day, kind) DO UPDATE SET count = count + 1 WHERE count < ?",
+            user_id, day, kind, day, kind, total, limit,
+        ).rowcount == 1
+
     def get_count(self, user_id: str, kind: str) -> int:
         """
         Gets how much a user used today.
