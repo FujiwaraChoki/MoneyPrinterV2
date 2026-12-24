@@ -1,169 +1,158 @@
-# MoneyPrinter V2
+![MoneyPrinter: type a topic, get a finished Short](docs/repo/banner.webp)
 
-[![Sponsor](https://readme.cash/i/d3t49gsk71.svg)](https://readme.cash/c/d3t49gsk71)
+[![Stars](https://img.shields.io/github/stars/FujiwaraChoki/MoneyPrinterV2?style=flat-square&color=ffc61a&labelColor=141416)](https://github.com/FujiwaraChoki/MoneyPrinterV2)
+[![CI](https://img.shields.io/github/actions/workflow/status/FujiwaraChoki/MoneyPrinterV2/ci.yml?branch=main&style=flat-square&label=tests&labelColor=141416)](https://github.com/FujiwaraChoki/MoneyPrinterV2/actions/workflows/ci.yml)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-ffc61a?style=flat-square&labelColor=141416)](#requirements)
+[![License](https://img.shields.io/github/license/FujiwaraChoki/MoneyPrinterV2?style=flat-square&color=ffc61a&labelColor=141416)](LICENSE)
+[![Discord](https://img.shields.io/discord/1134848537704804432?style=flat-square&label=discord&color=ffc61a&labelColor=141416)](https://dsc.gg/fuji-community)
 
+MoneyPrinter V2 writes, illustrates, narrates and captions vertical videos, and uploads them to YouTube when you say so. It also writes posts for X, shares Amazon products and contacts local businesses.
 
-[![madewithlove](https://img.shields.io/badge/made_with-%E2%9D%A4-red?style=for-the-badge&labelColor=orange)](https://github.com/FujiwaraChoki/MoneyPrinterV2)
+![Three Shorts playing next to each other](docs/repo/shorts.webp)
 
-[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-Donate-brightgreen?logo=buymeacoffee)](https://www.buymeacoffee.com/fujicodes)
-[![GitHub license](https://img.shields.io/github/license/FujiwaraChoki/MoneyPrinterV2?style=for-the-badge)](https://github.com/FujiwaraChoki/MoneyPrinterV2/blob/main/LICENSE)
-[![GitHub issues](https://img.shields.io/github/issues/FujiwaraChoki/MoneyPrinterV2?style=for-the-badge)](https://github.com/FujiwaraChoki/MoneyPrinterV2/issues)
-[![GitHub stars](https://img.shields.io/github/stars/FujiwaraChoki/MoneyPrinterV2?style=for-the-badge)](https://github.com/FujiwaraChoki/MoneyPrinterV2/stargazers)
-[![Discord](https://img.shields.io/discord/1134848537704804432?style=for-the-badge)](https://dsc.gg/fuji-community)
+<sub>MoneyPrinter made the voices, the captions and the videos. The scripts and pictures were made for this demo.</sub>
 
-An Application that automates the process of making money online.
-MPV2 (MoneyPrinter Version 2) is, as the name suggests, the second version of the MoneyPrinter project. It is a complete rewrite of the original project, with a focus on a wider range of features and a more modular architecture.
+## Get started
 
-> **Note:** MPV2 needs Python 3.12. It does not work with Python 3.13 or newer.
-> Watch the YouTube video [here](https://youtu.be/wAZ_ZSuIqfk)
-
-## Features
-
-- **YouTube Shorts**: writes a script about your topic or finds one, illustrates it, reads it out in many languages, adds animated captions and music, and uploads the video
-- **Dashboard** in the browser: create Shorts, watch and edit them before they go online, manage accounts, schedules and settings
-- **Twitter Bot**: writes and publishes posts for X
-- **Schedules**: Shorts and posts at fixed times every day
-- **Affiliate Marketing** (Amazon + Twitter)
-- **Outreach**: finds local businesses and sends them your message
-- **Sign in with ChatGPT**: scripts, titles and posts are written with the usage of your ChatGPT plan, without an API key
-- **Your choice of services**: ChatGPT, Ollama, OpenAI, OpenRouter, Groq or your own server for texts; Gemini, OpenAI-compatible servers or free Pexels photos for images; KittenTTS, Microsoft Edge or OpenAI-compatible voices
-- Cross-posting to TikTok and Instagram with [Post Bridge](docs/PostBridge.md)
-- A [hosted version](docs/Hosting.md) where people sign up and make Shorts in the browser, without installing anything: [mp.yves.computer](https://mp.yves.computer)
-- A [command line](docs/CLI.md) for your own scripts, and a [Docker image](docs/Docker.md)
-
-![The home page of the dashboard](docs/repo/dashboard-home.png)
-
-![Reviewing a Short in the dashboard](docs/repo/dashboard-draft.png)
-
-## Versions
-
-MoneyPrinter has different versions for multiple languages developed by the community for the community. Here are some known versions:
-
-- Chinese: [MoneyPrinterTurbo](https://github.com/harry0703/MoneyPrinterTurbo)
-
-If you would like to submit your own version/fork of MoneyPrinter, please open an issue describing the changes you made to the fork.
-
-## Requirements
-
-- **Python 3.12.** Other versions are not supported: KittenTTS (the default voice) depends on packages that cannot be installed on Python 3.13 or newer. Check yours with `python --version`.
-- A language model: your [ChatGPT plan](docs/Configuration.md#chatgpt), [Ollama](https://ollama.com/) with at least one model (free, on your computer), or an API key for OpenAI, OpenRouter or Groq.
-- For the images of YouTube Shorts: a [Gemini API key](https://aistudio.google.com/apikey), an OpenAI key or a free [Pexels key](https://www.pexels.com/api/). A ChatGPT plan does not cover images in other apps.
-- To publish: [Firefox](https://www.mozilla.org/firefox/) with a profile that is logged in to YouTube and/or X (Twitter). Selenium downloads the matching geckodriver by itself.
-- [Go](https://go.dev/dl/), only if you want to reach out to local businesses per email.
-
-FFmpeg comes with the Python packages, and ImageMagick is not needed. With [Docker](docs/Docker.md), you do not need Python and Firefox for MPV2, only a Firefox to log in once.
-
-## Installation
-
-### macOS and Linux
+**On your computer, for free.** You need Python 3.12, a service for texts such as your ChatGPT plan, and one for pictures such as Pexels, which is free.
 
 ```bash
 git clone https://github.com/FujiwaraChoki/MoneyPrinterV2.git
 cd MoneyPrinterV2
-
-# Creates venv/ and config.json, installs everything and checks your setup
 bash scripts/setup_local.sh
-
 source venv/bin/activate
-```
-
-### Windows, or by hand
-
-```bash
-git clone https://github.com/FujiwaraChoki/MoneyPrinterV2.git
-cd MoneyPrinterV2
-
-# Create a virtual environment with Python 3.12 and activate it - Windows (PowerShell)
-py -3.12 -m venv venv
-.\venv\Scripts\activate
-copy config.example.json config.json
-
-# Create a virtual environment with Python 3.12 and activate it - macOS and Linux
-python3.12 -m venv venv
-source venv/bin/activate
-cp config.example.json config.json
-
-# Install the requirements
-python -m pip install -r requirements.txt
-
-# Check your setup
-python scripts/preflight_local.py
-```
-
-## Quick start
-
-```bash
-# With the virtual environment activated
 python src/cli.py dashboard
 ```
 
-1. Press **Continue with ChatGPT** to write with your ChatGPT plan, or choose another service for texts in **Settings**. Choose the service for images there too, and press **Check setup**.
-2. Open **Accounts** and add a YouTube account. It only needs a Firefox profile to publish, not to make drafts.
-3. Open **New Short**, enter a topic, and watch the video when it is ready. Nothing goes online before you publish it.
+This is for macOS and Linux. On Windows, follow [these steps](#windows-or-by-hand). There is also a [Docker image](docs/Docker.md).
 
-You can also edit `config.json` by hand. All values are explained in [docs/Configuration.md](docs/Configuration.md).
+**In your browser, without installing anything.** [mp.yves.computer](https://mp.yves.computer) is the hosted version, for $29 a month plus tax. It makes Shorts for you to download, and does not upload them. You can also [host it yourself](docs/Hosting.md).
 
-Language models invent facts sometimes, so check what a Short says before you publish it.
+## How it works
 
-## Usage
+![Topic, script, pictures, voice, Short](docs/repo/how.webp)
 
-| Command | Description |
+1. Enter a topic, or let MoneyPrinter find one that fits your channel.
+2. It writes the script, makes a picture for every scene and reads the text out loud.
+3. It cuts the video, with moving pictures, captions that light up word by word, and [your music](docs/YouTube.md) if you add some.
+4. You watch it, change the title or the description, and publish it. Nothing goes online before that, unless you set up a schedule that publishes.
+
+Language models sometimes invent facts, so check what a Short says before you publish it.
+
+## The dashboard
+
+![Four Shorts waiting for a review](docs/repo/home.webp)
+
+Everything is in one place: Shorts to review, posts, accounts, schedules and settings. Open a Short to edit and publish it.
+
+![Editing the title and description of a Short](docs/repo/draft.webp)
+
+More about it is in [docs/Dashboard.md](docs/Dashboard.md).
+
+## What else it does
+
+| | |
+| --- | --- |
+| **[Posts for X](docs/TwitterBot.md)** | Writes posts about your subject and publishes them |
+| **Schedules** | Makes Shorts and posts at fixed times every day, while MoneyPrinter is open |
+| **[TikTok and Instagram](docs/PostBridge.md)** | Posts your Shorts there too, through Post Bridge |
+| **[Affiliate marketing](docs/AffiliateMarketing.md)** | Reads an Amazon product page, writes a pitch and shares it on X |
+| **[Outreach](docs/Outreach.md)** | Finds local businesses and emails them your message, after you confirm it |
+
+## Choose your services
+
+You can mix them as you like, and several cost nothing.
+
+| For | Free | With your account or key |
+| --- | --- | --- |
+| Texts | [Ollama](https://ollama.com/) on your computer, Groq | [ChatGPT plan](docs/Configuration.md#chatgpt), OpenAI, OpenRouter, your own server |
+| Pictures | [Pexels](https://www.pexels.com/api/) photos | [Gemini](https://aistudio.google.com/apikey), OpenAI and compatible servers |
+| Voices | KittenTTS (English), Microsoft Edge (many languages) | OpenAI and compatible servers |
+| Caption timing | Whisper on your computer | AssemblyAI |
+
+Groq and Pexels need a key, which is free. A ChatGPT plan only covers texts. All settings are explained in [docs/Configuration.md](docs/Configuration.md).
+
+## Installation
+
+### Requirements
+
+- **Python 3.12.** Python 3.13 and newer do not work, because KittenTTS depends on packages that cannot be installed there.
+- One service for texts and one for pictures, see [above](#choose-your-services).
+- To publish: [Firefox](https://www.mozilla.org/firefox/) with a profile that is logged in to YouTube or X.
+- For outreach only: [Go](https://go.dev/dl/).
+
+FFmpeg comes with the Python packages, and ImageMagick is not needed.
+
+### macOS and Linux
+
+`bash scripts/setup_local.sh` creates `venv/` and `config.json`, installs everything and checks your setup.
+
+### Windows, or by hand
+
+```powershell
+# Windows (PowerShell)
+git clone https://github.com/FujiwaraChoki/MoneyPrinterV2.git
+cd MoneyPrinterV2
+py -3.12 -m venv venv
+.\venv\Scripts\activate
+copy config.example.json config.json
+python -m pip install -r requirements.txt
+python scripts/preflight_local.py
+```
+
+```bash
+# macOS and Linux
+python3.12 -m venv venv
+source venv/bin/activate
+cp config.example.json config.json
+python -m pip install -r requirements.txt
+python scripts/preflight_local.py
+```
+
+### Your first Short
+
+1. Start the dashboard with `python src/cli.py dashboard`.
+2. Press **Continue with ChatGPT**, or choose another service for texts in **Settings**. Choose the one for pictures there too, then press **Check setup**.
+3. Add a YouTube account under **Accounts**. It only needs a Firefox profile to publish.
+4. Open **New Short** and enter a topic.
+
+## Commands
+
+| Command | What it opens |
 | --- | --- |
 | `python src/cli.py dashboard` | The [dashboard](docs/Dashboard.md) in your browser |
 | `python src/main.py` | The menu in the terminal, with all features |
-| `python src/cli.py --help` | Single [commands](docs/CLI.md) without questions |
+| `python src/cli.py --help` | Single [commands](docs/CLI.md) for your own scripts |
 | `docker compose up -d` | The dashboard in a [container](docs/Docker.md) |
-| `python -m hosted serve` | A server on the internet where [many people can sign up](docs/Hosting.md) |
+| `python -m hosted serve` | A server where [many people can sign up](docs/Hosting.md) |
 
-## Troubleshooting
+## If something does not work
 
-The errors below come from a virtual environment with the wrong Python version or with outdated packages. Delete the `venv` directory and follow the [installation](#installation) again. Do not install single packages in other versions by hand.
+`python scripts/preflight_local.py` tells you what is missing.
+
+<details>
+<summary>Errors while installing or starting</summary>
+
+These come from a virtual environment with the wrong Python version or with outdated packages. Delete the `venv` directory and [install](#installation) it again. Do not install single packages in other versions by hand.
 
 - `No matching distribution found for misaki>=0.9.4`, or an import that hangs in `torch`: the environment does not use Python 3.12.
 - `No module named ...`, for example `selenium.webdriver.firefox.firefox_binary`, `moviepy.editor` or `jsonschema`
 - `cannot import name 'compiler_class' from 'distutils.ccompiler'`
 
-For everything else, `python scripts/preflight_local.py` tells you what is missing.
+</details>
 
-## Documentation
-
-- [Configuration](docs/Configuration.md)
-- [Dashboard](docs/Dashboard.md)
-- [Command line](docs/CLI.md)
-- [Docker](docs/Docker.md)
-- [Hosting](docs/Hosting.md)
-- [YouTube Shorts](docs/YouTube.md)
-- [Twitter Bot](docs/TwitterBot.md)
-- [Affiliate Marketing](docs/AffiliateMarketing.md)
-- [Outreach](docs/Outreach.md)
-- [Post Bridge](docs/PostBridge.md)
-- [Roadmap](docs/Roadmap.md)
-
-## Scripts
-
-The `scripts` directory contains some helpers:
-
-- `bash scripts/setup_local.sh`: Sets up the project on macOS and Linux. It only fills in empty values of an existing `config.json`.
-- `python scripts/preflight_local.py`: Checks your Python version, packages, configuration and the services you selected.
-- `bash scripts/upload_video.sh`: Generates and uploads a YouTube Short for one of your accounts, without going through the menu.
+Otherwise, look through the [issues](https://github.com/FujiwaraChoki/MoneyPrinterV2/issues) or ask on [Discord](https://dsc.gg/fuji-community).
 
 ## Contributing
 
-Please read [CONTRIBUTING.md](CONTRIBUTING.md) for the process of submitting pull requests to us. Check out [docs/Roadmap.md](docs/Roadmap.md) for a list of planned features.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and look at the [roadmap](docs/Roadmap.md) for ideas. Everybody follows the [code of conduct](CODE_OF_CONDUCT.md).
 
-## Code of Conduct
+If you made your own version of MoneyPrinter, open an issue to have it listed here. The Chinese one is [MoneyPrinterTurbo](https://github.com/harry0703/MoneyPrinterTurbo).
 
-Please read [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for details on our code of conduct.
+You can support the project by [buying me a coffee](https://www.buymeacoffee.com/fujicodes).
 
 ## License
 
-MoneyPrinterV2 is licensed under `Affero General Public License v3.0`. See [LICENSE](LICENSE) for more information.
+[AGPL-3.0](LICENSE). Thanks to [KittenTTS](https://github.com/KittenML/KittenTTS) and [gpt4free](https://github.com/xtekky/gpt4free).
 
-## Acknowledgments
-
-- [KittenTTS](https://github.com/KittenML/KittenTTS)
-- [gpt4free](https://github.com/xtekky/gpt4free)
-
-## Disclaimer
-
-This project is for educational purposes only. The author will not be responsible for any misuse of the information provided. All the information on this website is published in good faith and for general information purposes only. The author does not make any warranties about the completeness, reliability, and accuracy of this information. Any action you take upon the information you find on this website (FujiwaraChoki/MoneyPrinterV2) is strictly at your own risk. The author will not be liable for any losses and/or damages in connection with the use of our website.
+This project is for educational purposes only. You use it at your own risk, and the author is not liable for losses, damages or misuse. Follow the rules of the platforms you publish on.

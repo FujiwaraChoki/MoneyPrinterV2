@@ -10,7 +10,7 @@ It opens <http://127.0.0.1:8765> in your browser. Keep the terminal open. Ctrl+C
 
 The first time, Home leads you through the setup. **Continue with ChatGPT** is the quickest way to a language model if you have a ChatGPT account, see [Configuration.md](./Configuration.md#chatgpt).
 
-![The home page with Shorts to review and the next scheduled runs](./repo/dashboard-home.png)
+![The home page with Shorts to review and the next scheduled runs](./repo/home.webp)
 
 | Option | Description |
 | --- | --- |
@@ -28,7 +28,7 @@ The first time, Home leads you through the setup. **Continue with ChatGPT** is t
 - **Schedules**: create Shorts or posts every day at fixed times. A YouTube schedule publishes the Short or keeps it as a draft, one for X always publishes. Schedules only run while MPV2 is open.
 - **Settings**: everything in [Configuration.md](./Configuration.md) except `google_maps_scraper` and `outreach_message_body_file`, which can only be changed in `config.json`. **Check setup** tests your configuration and contacts the services you selected. From a problem, you can go straight to its setting. You also sign in and out of ChatGPT here.
 
-![A draft with its video, texts and the choice who can see it](./repo/dashboard-draft.png)
+![A draft with its video, texts and the choice who can see it](./repo/draft.webp)
 
 Settings are saved in `config.json`, which has to exist. API keys and passwords that are saved are never shown again, you can only replace or remove them. The dashboard follows the light or dark theme of your system, the button at the top right changes that.
 
