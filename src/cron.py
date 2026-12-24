@@ -1,100 +1,166 @@
 # RUN THIS N AMOUNT OF TIMES
+import signal
 import sys
 
-from status import *
-from cache import get_accounts
-from config import get_verbose
+if __name__ == "__main__":
+    # There is nothing to clean up yet while the slow imports below are running, so
+    # Ctrl+C may end the job at once. Ctrl+Break is how the app stops a job on Windows.
+    for name in ("SIGINT", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_DFL)
+
+from status import error, info, success, warning
+from cache import check_account, get_account
+from config import assert_folder_structure, get_ollama_model, get_verbose
+from output import save_video
 from classes.Tts import TTS
 from classes.Twitter import Twitter
 from classes.YouTube import YouTube
 from llm_provider import select_model
 from post_bridge_integration import maybe_crosspost_youtube_short
+from utils import rem_temp_files
 
-def main():
-    """Main function to post content to Twitter or upload videos to YouTube.
+USAGE = "Usage: python src/cron.py <twitter|youtube> <account UUID> [Ollama model]"
 
-    This function determines its operation based on command-line arguments:
-    - If the purpose is "twitter", it initializes a Twitter account and posts a message.
-    - If the purpose is "youtube", it initializes a YouTube account, generates a video with TTS, and uploads it.
 
-    Command-line arguments:
-        sys.argv[1]: A string indicating the purpose, either "twitter" or "youtube".
-        sys.argv[2]: A string representing the account UUID.
-
-    The function also handles verbose output based on user settings and reports success or errors as appropriate.
+def post_to_twitter(account: dict) -> None:
+    """
+    Generates and publishes a post.
 
     Args:
-        None. The function uses command-line arguments accessed via sys.argv.
+        account (dict): The cached Twitter account
 
     Returns:
-        None. The function performs operations based on the purpose and account UUID and does not return any value."""
-    purpose = str(sys.argv[1])
-    account_id = str(sys.argv[2])
-    model = str(sys.argv[3]) if len(sys.argv) > 3 else None
+        None
+    """
+    if get_verbose():
+        info("Initializing Twitter...")
 
-    if model:
+    twitter = Twitter(
+        account["id"],
+        account["nickname"],
+        account["firefox_profile"],
+        account["topic"],
+    )
+    try:
+        twitter.post()
+    finally:
+        twitter.quit()
+
+    if get_verbose():
+        success("Done posting.")
+
+
+def upload_short(account: dict) -> None:
+    """
+    Generates a Short, uploads it and cross-posts it via Post Bridge. If the
+    upload fails, the video is kept in the output folder.
+
+    Args:
+        account (dict): The cached YouTube account
+
+    Returns:
+        None
+
+    Raises:
+        RuntimeError: If the video could not be generated or uploaded.
+    """
+    if get_verbose():
+        info("Initializing YouTube...")
+
+    youtube = YouTube(
+        account["id"],
+        account["nickname"],
+        account["firefox_profile"],
+        account["niche"],
+        account["language"],
+        channel_id=account.get("channel_id"),
+    )
+    video_path = youtube.generate_video(TTS())
+    title = youtube.metadata.get("title", "")
+
+    uploaded = False
+    try:
+        uploaded = youtube.upload_video()
+    finally:
+        youtube.quit()
+        if not uploaded:
+            info(f"The video was kept at {save_video(video_path, title)}")
+
+    if not uploaded:
+        raise RuntimeError("YouTube upload failed. Skipping Post Bridge cross-post.")
+
+    if get_verbose():
+        success("Uploaded Short.")
+
+    # A failed cross-post only warns: the Short itself is online, and running
+    # the job again would upload another one.
+    maybe_crosspost_youtube_short(
+        video_path=youtube.video_path,
+        title=title,
+        interactive=False,
+    )
+
+
+def main() -> None:
+    """
+    Posts to Twitter or uploads a YouTube Short for one account, without asking
+    anything. Exits with status 1 and a message if that is not possible.
+
+    Command-line arguments:
+        sys.argv[1]: The purpose, either "twitter" or "youtube".
+        sys.argv[2]: The account UUID.
+        sys.argv[3]: Optional Ollama model. Defaults to `ollama_model` in config.json.
+
+    Returns:
+        None
+    """
+    actions = {"twitter": post_to_twitter, "youtube": upload_short}
+
+    if len(sys.argv) < 3:
+        error(USAGE)
+        sys.exit(1)
+
+    purpose = sys.argv[1]
+    account_id = sys.argv[2].strip()
+
+    if purpose not in actions:
+        error(f"Invalid purpose '{purpose}'. {USAGE}")
+        sys.exit(1)
+
+    if not account_id:
+        error("Account UUID cannot be empty.")
+        sys.exit(1)
+
+    try:
+        model = sys.argv[3] if len(sys.argv) > 3 else get_ollama_model()
+        if not model:
+            error("No Ollama model specified. Pass it as third argument or set ollama_model in config.json.")
+            sys.exit(1)
+
+        assert_folder_structure()
+
+        account = get_account(purpose, account_id)
+        if account is None:
+            error(f"There is no {purpose} account with the UUID '{account_id}'.")
+            sys.exit(1)
+        check_account(purpose, account)
+
         select_model(model)
-    else:
-        error("No Ollama model specified. Pass model name as third argument.")
+        actions[purpose](account)
+    except KeyboardInterrupt:
+        warning(f"The {purpose} job was stopped.")
+        sys.exit(130)
+    except Exception as e:
+        error(f"The {purpose} job failed: {str(e) or type(e).__name__}")
         sys.exit(1)
+    finally:
+        rem_temp_files()
 
-    verbose = get_verbose()
-
-    if purpose == "twitter":
-        accounts = get_accounts("twitter")
-
-        if not account_id:
-            error("Account UUID cannot be empty.")
-
-        for acc in accounts:
-            if acc["id"] == account_id:
-                if verbose:
-                    info("Initializing Twitter...")
-                twitter = Twitter(
-                    acc["id"],
-                    acc["nickname"],
-                    acc["firefox_profile"],
-                    acc["topic"]
-                )
-                twitter.post()
-                if verbose:
-                    success("Done posting.")
-                break
-    elif purpose == "youtube":
-        tts = TTS()
-
-        accounts = get_accounts("youtube")
-
-        if not account_id:
-            error("Account UUID cannot be empty.")
-
-        for acc in accounts:
-            if acc["id"] == account_id:
-                if verbose:
-                    info("Initializing YouTube...")
-                youtube = YouTube(
-                    acc["id"],
-                    acc["nickname"],
-                    acc["firefox_profile"],
-                    acc["niche"],
-                    acc["language"]
-                )
-                youtube.generate_video(tts)
-                upload_success = youtube.upload_video()
-                if upload_success:
-                    if verbose:
-                        success("Uploaded Short.")
-                    maybe_crosspost_youtube_short(
-                        video_path=youtube.video_path,
-                        title=youtube.metadata.get("title", ""),
-                        interactive=False,
-                    )
-                else:
-                    warning("YouTube upload failed. Skipping Post Bridge cross-post.")
-                break
-    else:
-        error("Invalid Purpose, exiting...")
-        sys.exit(1)
 
 if __name__ == "__main__":
+    for name in ("SIGINT", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.default_int_handler)
+
     main()

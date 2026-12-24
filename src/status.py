@@ -1,4 +1,11 @@
+import sys
+
 from termcolor import colored
+
+# A Windows console or a redirected CRON log may not be able to encode the emojis
+# below. Print a placeholder then, instead of crashing with a UnicodeEncodeError.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="replace")
 
 def error(message: str, show_emoji: bool = True) -> None:
     """

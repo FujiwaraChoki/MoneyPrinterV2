@@ -10,14 +10,31 @@ In your `config.json`, you need the following attributes filled out, so that the
 
 ```json
 {
-  "firefox_profile": "The path to your Firefox profile (used to log in to YouTube)",
   "headless": true,
-  "llm": "The Large Language Model you want to use to generate the video script.",
-  "image_model": "What AI Model you want to use to generate images.",
+  "ollama_base_url": "http://127.0.0.1:11434",
+  "ollama_model": "llama3.2:3b",
+  "nanobanana2_api_key": "Your Gemini API key",
+  "nanobanana2_model": "gemini-3.1-flash-image-preview",
+  "tts_voice": "Jasper",
+  "stt_provider": "local_whisper",
+  "whisper_model": "base",
+  "font": "bold_font.ttf",
+  "script_sentence_length": 4,
+  "zip_url": "",
   "threads": 4,
-  "is_for_kids": true
+  "is_for_kids": false
 }
 ```
+
+All values are explained in [Configuration.md](./Configuration.md).
+
+The voiceover only speaks English, whatever language an account has.
+
+When you create a YouTube account in MPV2, you are asked for the [Firefox profile](./Configuration.md#firefox-profile) that is logged in to YouTube. If the Google account has several channels, also enter the ID of the channel to upload to (it starts with `UC`).
+
+Firefox is only needed to upload. Every generated video is also kept in the `output/` directory, so you can use it without uploading it. Uploaded videos are unlisted.
+
+Background music is optional: put audio files into the `Songs/` directory, or set `zip_url` to a ZIP file that contains some.
 
 ## Custom Topics
 
@@ -27,8 +44,6 @@ You will be prompted for the topic / video idea, e.g. `Why index funds beat stoc
 
 Leaving the topic empty returns you to the menu without generating anything.
 
-## Roadmap
+## Scheduled uploads
 
-Here are some features that are planned for the future:
-
-- [ ] Subtitles (using either AssemblyAI or locally assembling them)
+**Setup CRON Job** generates and uploads a Short once, twice (10:00 and 16:00) or three times (08:00, 12:00 and 18:00) a day. The jobs only run while MPV2 is open, and are gone once you quit it. If you quit with **Quit** while a job is running, MPV2 waits for it to finish. Ctrl+C at a menu question stops it.

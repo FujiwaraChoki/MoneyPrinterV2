@@ -214,7 +214,7 @@ def maybe_crosspost_youtube_short(
         )
 
         success(f"Cross-posted via Post Bridge (post ID: {result.get('id', 'unknown')}).")
-        for warning_message in result.get("warnings", []):
+        for warning_message in result.get("warnings") or []:
             warning(f"Post Bridge warning: {warning_message}")
         return True
     except PostBridgeClientError as exc:

@@ -1,8 +1,27 @@
 import os
 import json
+import time
+import threading
 
-from typing import List
+from contextlib import contextmanager
+from typing import Callable, List
+
 from config import ROOT_DIR
+from status import warning
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+# Without these fields an account cannot be used
+REQUIRED_ACCOUNT_FIELDS = {
+    "youtube": ("id", "firefox_profile", "niche"),
+    "twitter": ("id", "firefox_profile", "topic"),
+}
+
+_thread_lock = threading.RLock()
+_locked_paths = set()
 
 def get_cache_path() -> str:
     """
@@ -60,6 +79,151 @@ def get_provider_cache_path(provider: str) -> str:
 
     raise ValueError(f"Unsupported provider '{provider}'. Expected 'twitter' or 'youtube'.")
 
+@contextmanager
+def _locked(cache_path: str):
+    """
+    Holds an exclusive lock on a cache file, across threads and processes
+    (the menu and the CRON jobs use the same files). Can be nested.
+
+    Args:
+        cache_path (str): The path to the cache file
+    """
+    with _thread_lock:
+        if cache_path in _locked_paths:
+            yield
+            return
+
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+
+        # The cache file itself gets replaced on every write, so the lock needs its own file
+        with open(f"{cache_path}.lock", "a+", encoding="utf-8") as lock_file:
+            if os.name == "nt":
+                while True:
+                    try:
+                        lock_file.seek(0)
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+            else:
+                fcntl.flock(lock_file, fcntl.LOCK_EX)
+
+            _locked_paths.add(cache_path)
+            try:
+                yield
+            finally:
+                _locked_paths.discard(cache_path)
+                if os.name == "nt":
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+def _set_aside_corrupt_file(cache_path: str) -> None:
+    """
+    Renames an unusable cache file, so that its content can still be recovered by hand.
+
+    Args:
+        cache_path (str): The path to the cache file
+
+    Returns:
+        None
+    """
+    base = f"{cache_path}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}"
+    backup_path = base
+    attempt = 1
+    while os.path.exists(backup_path):
+        attempt += 1
+        backup_path = f"{base}-{attempt}"
+
+    os.replace(cache_path, backup_path)
+    warning(
+        f"{cache_path} is corrupted and could not be read. "
+        f"Starting with an empty one, the old file was kept as {backup_path}"
+    )
+
+def _read_cache(cache_path: str, key: str) -> dict:
+    """
+    Reads a cache file. The lock must be held.
+
+    Args:
+        cache_path (str): The path to the cache file
+        key (str): The key holding the list of entries
+
+    Returns:
+        content (dict): The parsed file, always with a list at the given key
+    """
+    try:
+        with open(cache_path, "r", encoding="utf-8") as file:
+            content = json.load(file)
+    except FileNotFoundError:
+        return {key: []}
+    except ValueError:
+        # Invalid JSON or not even text
+        _set_aside_corrupt_file(cache_path)
+        return {key: []}
+
+    if content is None:
+        return {key: []}
+
+    if not isinstance(content, dict) or not isinstance(content.get(key, []), list):
+        _set_aside_corrupt_file(cache_path)
+        return {key: []}
+
+    content.setdefault(key, [])
+    return content
+
+def _write_cache(cache_path: str, content: dict) -> None:
+    """
+    Writes a cache file atomically. The lock must be held.
+
+    Args:
+        cache_path (str): The path to the cache file
+        content (dict): The content to write
+
+    Returns:
+        None
+    """
+    # Serialize first: content that is not valid JSON must not touch any file
+    serialized = json.dumps(content, indent=4)
+    temp_path = f"{cache_path}.tmp"
+
+    with open(temp_path, "w", encoding="utf-8") as file:
+        file.write(serialized)
+        file.flush()
+        os.fsync(file.fileno())
+
+    os.replace(temp_path, cache_path)
+
+def _load_entries(cache_path: str, key: str) -> List[dict]:
+    """
+    Gets the entries of a cache file.
+
+    Args:
+        cache_path (str): The path to the cache file
+        key (str): The key holding the list of entries
+
+    Returns:
+        entries (List[dict]): The entries
+    """
+    with _locked(cache_path):
+        return _read_cache(cache_path, key)[key]
+
+@contextmanager
+def _editing_entries(cache_path: str, key: str):
+    """
+    Yields the entries of a cache file for in-place editing and saves them
+    afterwards. Nothing is saved if the block raises.
+
+    Args:
+        cache_path (str): The path to the cache file
+        key (str): The key holding the list of entries
+    """
+    with _locked(cache_path):
+        content = _read_cache(cache_path, key)
+        yield content[key]
+        _write_cache(cache_path, content)
+
 def get_accounts(provider: str) -> List[dict]:
     """
     Gets the accounts from the cache.
@@ -70,26 +234,52 @@ def get_accounts(provider: str) -> List[dict]:
     Returns:
         account (List[dict]): The accounts
     """
-    cache_path = get_provider_cache_path(provider)
+    return _load_entries(get_provider_cache_path(provider), "accounts")
 
-    if not os.path.exists(cache_path):
-        # Create the cache file
-        with open(cache_path, 'w') as file:
-            json.dump({
-                "accounts": []
-            }, file, indent=4)
+def check_account(provider: str, account: dict) -> None:
+    """
+    Checks that an account has all fields that are needed to use it. Accounts can be
+    written by hand, and the first versions stored no language, so missing fields with
+    an obvious default are filled in.
 
-    with open(cache_path, 'r') as file:
-        parsed = json.load(file)
+    Args:
+        provider (str): The provider of the account ("twitter" or "youtube")
+        account (dict): The account, defaults are added in place
 
-        if parsed is None:
-            return []
-        
-        if 'accounts' not in parsed:
-            return []
+    Returns:
+        None
 
-        # Get accounts dictionary
-        return parsed['accounts']
+    Raises:
+        ValueError: If a field is missing. The message names it.
+    """
+    account["nickname"] = account.get("nickname") or account.get("id") or "unnamed"
+    if provider == "youtube":
+        account["language"] = account.get("language") or "English"
+
+    missing = [field for field in REQUIRED_ACCOUNT_FIELDS[provider] if account.get(field) is None]
+
+    if missing:
+        raise ValueError(
+            f"The account '{account['nickname']}' has no {' and no '.join(missing)}. "
+            f"Add it in {get_provider_cache_path(provider)}, or create the account again."
+        )
+
+def get_account(provider: str, account_id: str) -> dict | None:
+    """
+    Gets a single account from the cache.
+
+    Args:
+        provider (str): The provider of the account ("twitter" or "youtube")
+        account_id (str): The ID of the account
+
+    Returns:
+        account (dict | None): The account, or None if it does not exist
+    """
+    for account in get_accounts(provider):
+        if account.get("id") == account_id:
+            return account
+
+    return None
 
 def add_account(provider: str, account: dict) -> None:
     """
@@ -102,19 +292,33 @@ def add_account(provider: str, account: dict) -> None:
     Returns:
         None
     """
-    cache_path = get_provider_cache_path(provider)
+    with _editing_entries(get_provider_cache_path(provider), "accounts") as accounts:
+        accounts.append(account)
 
-    # Get the current accounts
-    accounts = get_accounts(provider)
+def update_account(provider: str, account_id: str, mutate: Callable[[dict], None]) -> None:
+    """
+    Changes an account in the cache. The account is read, changed and written
+    back under one lock, so changes made by other processes are not lost.
 
-    # Add the new account
-    accounts.append(account)
+    Args:
+        provider (str): The provider of the account ("twitter" or "youtube")
+        account_id (str): The ID of the account
+        mutate (Callable[[dict], None]): Gets the current account and edits it
+            in place. Must not write to the cache itself.
 
-    # Write the new accounts to the cache
-    with open(cache_path, 'w') as file:
-        json.dump({
-            "accounts": accounts
-        }, file, indent=4)
+    Returns:
+        None
+
+    Raises:
+        KeyError: If the account does not exist
+    """
+    with _editing_entries(get_provider_cache_path(provider), "accounts") as accounts:
+        for account in accounts:
+            if account.get("id") == account_id:
+                mutate(account)
+                return
+
+        raise KeyError(f"No {provider} account with ID '{account_id}'")
 
 def remove_account(provider: str, account_id: str) -> None:
     """
@@ -127,19 +331,8 @@ def remove_account(provider: str, account_id: str) -> None:
     Returns:
         None
     """
-    # Get the current accounts
-    accounts = get_accounts(provider)
-
-    # Remove the account
-    accounts = [account for account in accounts if account['id'] != account_id]
-
-    # Write the new accounts to the cache
-    cache_path = get_provider_cache_path(provider)
-
-    with open(cache_path, 'w') as file:
-        json.dump({
-            "accounts": accounts
-        }, file, indent=4)
+    with _editing_entries(get_provider_cache_path(provider), "accounts") as accounts:
+        accounts[:] = [account for account in accounts if account.get("id") != account_id]
 
 def get_products() -> List[dict]:
     """
@@ -148,19 +341,8 @@ def get_products() -> List[dict]:
     Returns:
         products (List[dict]): The products
     """
-    if not os.path.exists(get_afm_cache_path()):
-        # Create the cache file
-        with open(get_afm_cache_path(), 'w') as file:
-            json.dump({
-                "products": []
-            }, file, indent=4)
+    return _load_entries(get_afm_cache_path(), "products")
 
-    with open(get_afm_cache_path(), 'r') as file:
-        parsed = json.load(file)
-
-        # Get the products
-        return parsed["products"]
-    
 def add_product(product: dict) -> None:
     """
     Adds a product to the cache.
@@ -171,18 +353,9 @@ def add_product(product: dict) -> None:
     Returns:
         None
     """
-    # Get the current products
-    products = get_products()
+    with _editing_entries(get_afm_cache_path(), "products") as products:
+        products.append(product)
 
-    # Add the new product
-    products.append(product)
-
-    # Write the new products to the cache
-    with open(get_afm_cache_path(), 'w') as file:
-        json.dump({
-            "products": products
-        }, file, indent=4)
-    
 def get_results_cache_path() -> str:
     """
     Gets the path to the results cache file.

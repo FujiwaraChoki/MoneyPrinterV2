@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<!--
+  Mimics x.com/compose/post: the timeline with its own composer, covered by a dialog.
+  "?mode=" selects how the page behaves. Sent posts go to POST /sent.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Compose</title>
+<style>
+  [role=textbox] { min-height: 40px; border: 1px solid; white-space: pre-wrap; }
+  .mask { position: fixed; inset: 0; background: rgba(0, 0, 0, .4); }
+  [role=dialog] { position: relative; background: white; margin: 40px; padding: 10px; }
+  #suggestions { position: absolute; inset: 60px 0 0 0; background: #eee; z-index: 5; }
+</style>
+</head>
+<body>
+<div id="inline">
+  <div data-testid="tweetTextarea_0" role="textbox" contenteditable="true"></div>
+  <button data-testid="tweetButtonInline">Post</button>
+</div>
+<div id="layers"></div>
+<div id="toasts"></div>
+<script>
+const mode = new URLSearchParams(location.search).get("mode") || "ok";
+
+function toast(html) {
+  document.querySelector("#toasts").innerHTML = `<div data-testid="toast" role="alert">${html}</div>`;
+}
+
+function setup(root, close) {
+  const box = root.querySelector("[role=textbox]");
+  const button = root.querySelector("button");
+  const text = () => box.innerText.replace(/\n$/, "");
+  const update = () => { button.disabled = mode === "disabled" || !text().trim(); };
+  update();
+
+  box.addEventListener("beforeinput", (event) => {
+    if (mode === "readonly" || (mode === "pasteonly" && event.inputType === "insertText"))
+      event.preventDefault();
+    // The editor of X loses the cursor if a line break arrives as a character
+    if (event.data === "\n") {
+      event.preventDefault();
+      getSelection().collapse(box, 0);
+    }
+  });
+  box.addEventListener("input", update);
+  box.addEventListener("paste", (event) => {
+    event.preventDefault();
+    if (mode === "readonly") return;
+    box.textContent += event.clipboardData.getData("text/plain");
+    document.querySelector("#suggestions")?.remove();
+    update();
+  });
+
+  if (mode === "suggestions") {
+    box.addEventListener("keyup", () => {
+      const open = document.querySelector("#suggestions");
+      if (/[#@]\w+$/.test(text())) {
+        if (!open) box.insertAdjacentHTML("afterend", '<div id="suggestions">#suggested</div>');
+      } else open?.remove();
+    });
+    box.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && document.querySelector("#suggestions")) {
+        event.preventDefault();
+        box.textContent = box.textContent.replace(/[#@]\w+$/, "#suggested ");
+        const selection = getSelection();
+        selection.selectAllChildren(box);
+        selection.collapseToEnd();
+      }
+    });
+  }
+
+  button.addEventListener("click", () => {
+    if (mode === "ignore") return;
+    if (mode === "duplicate") return toast("Whoops! You already said that.");
+    fetch("/sent", { method: "POST", body: text() });
+    close(box);
+    if (["ok", "inline", "suggestions", "pasteonly"].includes(mode))
+      setTimeout(() => toast('Your post was sent. <a href="/someone/status/123">View</a>'), 200);
+    if (mode === "rejected")
+      setTimeout(() => toast("Something went wrong, but don't fret."), 200);
+  });
+}
+
+setup(document.querySelector("#inline"), (box) => { box.textContent = ""; });
+
+if (mode !== "inline") setTimeout(() => {
+  document.querySelector("#layers").innerHTML = `
+    <div class="mask"><div role="dialog">
+      <div data-testid="tweetTextarea_0" role="textbox" contenteditable="true"></div>
+      <button data-testid="tweetButton">Post</button>
+    </div></div>`;
+  setup(document.querySelector("[role=dialog]"), () => { document.querySelector("#layers").innerHTML = ""; });
+}, 300);
+</script>
+</body>
+</html>

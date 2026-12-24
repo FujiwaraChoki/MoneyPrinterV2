@@ -2,8 +2,14 @@
 This file contains all the constants used in the program.
 """
 
-TWITTER_TEXTAREA_CLASS = "public-DraftStyleDefault-block public-DraftStyleDefault-ltr"
-TWITTER_POST_BUTTON_XPATH = "/html/body/div[1]/div/div/div[2]/main/div/div/div/div[1]/div/div[3]/div/div[2]/div[1]/div/div/div/div[2]/div[2]/div[2]/div/div/div/div[3]"
+# Twitter Section
+TWITTER_COMPOSE_URL = "https://x.com/compose/post"
+TWITTER_MAX_LENGTH = 280
+TWITTER_DIALOG_SELECTOR = "[role='dialog']"
+# The tag names changed before (div -> button), so only the test ids are used
+TWITTER_TEXTBOX_SELECTOR = "[data-testid='tweetTextarea_0'][role='textbox'], [data-testid='tweetTextarea_0'] [role='textbox']"
+TWITTER_POST_BUTTON_SELECTOR = "[data-testid='tweetButton'], [data-testid='tweetButtonInline']"
+TWITTER_TOAST_SELECTOR = "[data-testid='toast']"
 
 OPTIONS = [
     "YouTube Shorts Automation",
@@ -43,13 +49,24 @@ YOUTUBE_CRON_OPTIONS = [
 ]
 
 # YouTube Section
+YOUTUBE_STUDIO_URL = "https://studio.youtube.com"
+YOUTUBE_FILE_INPUT_SELECTOR = "ytcp-uploads-file-picker input[type='file']"
 YOUTUBE_TEXTBOX_ID = "textbox"
+YOUTUBE_TITLE_SELECTOR = "#title-textarea #textbox"
+YOUTUBE_DESCRIPTION_SELECTOR = "#description-textarea #textbox"
+YOUTUBE_SUGGESTION_SELECTOR = "[id^='social-suggestion-']"
 YOUTUBE_MADE_FOR_KIDS_NAME = "VIDEO_MADE_FOR_KIDS_MFK"
 YOUTUBE_NOT_MADE_FOR_KIDS_NAME = "VIDEO_MADE_FOR_KIDS_NOT_MFK"
 YOUTUBE_NEXT_BUTTON_ID = "next-button"
-YOUTUBE_RADIO_BUTTON_XPATH = "//*[@id=\"radioLabel\"]"
+YOUTUBE_VISIBILITY_NAME = "UNLISTED"
 YOUTUBE_DONE_BUTTON_ID = "done-button"
+YOUTUBE_UPLOAD_PROGRESS_SELECTOR = "ytcp-video-upload-progress"
+YOUTUBE_UPLOAD_ERROR_SELECTOR = "ytcp-uploads-dialog .error-short"
+YOUTUBE_VIDEO_LINK_SELECTOR = "ytcp-video-info a[href], a.ytcp-video-info[href]"
+YOUTUBE_PUBLISH_ANYWAY_SELECTOR = "ytcp-prechecks-warning-dialog #secondary-action-button"
+YOUTUBE_VIDEO_ROW_SELECTOR = "ytcp-video-row"
 
-# Amazon Section (AFM)$
+# Amazon Section (AFM)
 AMAZON_PRODUCT_TITLE_ID = "productTitle"
 AMAZON_FEATURE_BULLETS_ID = "feature-bullets"
+AMAZON_CAPTCHA_SELECTOR = "form[action*='validateCaptcha'], #captchacharacters"

@@ -1,3 +1,5 @@
+import os
+
 from config import ROOT_DIR
 from termcolor import colored
 
@@ -8,5 +10,5 @@ def print_banner() -> None:
     Returns:
         None
     """
-    with open(f"{ROOT_DIR}/assets/banner.txt", "r") as file:
+    with open(os.path.join(ROOT_DIR, "assets", "banner.txt"), "r", encoding="utf-8") as file:
         print(colored(file.read(), "green"))

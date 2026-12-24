@@ -2,33 +2,48 @@
 
 # Script to generate & Upload a video to YT Shorts
 
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+
 # Check which interpreter to use (python)
-if [ -x "$(command -v python3)" ]; then
+if [ -x venv/bin/python ]; then
+  PYTHON=venv/bin/python
+elif [ -x "$(command -v python3)" ]; then
   PYTHON=python3
 else
   PYTHON=python
 fi
 
-# Read .mp/youtube.json file, loop through accounts array, get each id and print every id
-youtube_ids=$($PYTHON -c "import json; print('\n'.join([account['id'] for account in json.load(open('.mp/youtube.json'))['accounts']]))")
+if [ ! -f .mp/youtube.json ]; then
+  echo "No YouTube accounts found. Create one first with: $PYTHON src/main.py"
+  exit 1
+fi
+
+# Read .mp/youtube.json file and print the id and nickname of every account
+accounts=$($PYTHON -c "
+import json
+for account in json.load(open('.mp/youtube.json', encoding='utf-8'))['accounts']:
+    print(account['id'], account['nickname'])
+") || exit 1
+
+if [ -z "$accounts" ]; then
+  echo "No YouTube accounts found. Create one first with: $PYTHON src/main.py"
+  exit 1
+fi
 
 echo "What account do you want to upload the video to?"
-
-# Print the ids
-for id in $youtube_ids; do
-  echo $id
-done
+echo "$accounts"
 
 # Ask for the id
-read -p "Enter the id: " id
+read -r -p "Enter the id: " id
 
 # Check if the id is in the list
-if [[ " ${youtube_ids[@]} " =~ " ${id} " ]]; then
+if [ -n "$id" ] && cut -d ' ' -f 1 <<< "$accounts" | grep -Fxq -- "$id"; then
   echo "ID found"
 else
   echo "ID not found"
   exit 1
 fi
 
-# Run python script
-$PYTHON src/cron.py youtube $id
+# Run python script. It uses ollama_model from config.json, or the model given
+# as first argument to this script.
+$PYTHON src/cron.py youtube "$id" "$@"

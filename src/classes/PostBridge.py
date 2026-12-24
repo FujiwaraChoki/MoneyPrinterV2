@@ -80,7 +80,7 @@ class PostBridge:
 
             accounts.extend(page_accounts)
 
-            meta = response_json.get("meta", {})
+            meta = response_json.get("meta")
             url = meta.get("next") if isinstance(meta, dict) else None
 
         return accounts
@@ -127,7 +127,6 @@ class PostBridge:
                 data=media_file,
                 headers={"Content-Type": mime_type},
                 timeout=600,
-                expected_statuses={200, 201},
                 use_default_headers=False,
             )
 
@@ -173,6 +172,10 @@ class PostBridge:
             "POST",
             f"{self.API_BASE}/posts",
             json=payload,
+            # The post may exist even if the response is lost, so retrying could
+            # publish it twice. Only a rate limit means that it was rejected.
+            retryable_statuses={429},
+            retry_connection_errors=False,
         )
 
     def _guess_mime_type(self, file_path: str) -> str:
@@ -206,10 +209,15 @@ class PostBridge:
         timeout: int = 60,
         expected_statuses: Optional[set[int]] = None,
         use_default_headers: bool = True,
+        retryable_statuses: Optional[set[int]] = None,
+        retry_connection_errors: bool = True,
         **kwargs,
     ) -> requests.Response:
         if expected_statuses is None:
-            expected_statuses = {200}
+            # create-upload-url answers with 201, the other endpoints with 200
+            expected_statuses = {200, 201}
+        if retryable_statuses is None:
+            retryable_statuses = self.RETRYABLE_STATUS_CODES
 
         merged_headers = dict(self._headers) if use_default_headers else {}
         if headers:
@@ -232,7 +240,7 @@ class PostBridge:
                 )
             except requests.RequestException as exc:
                 last_exception = exc
-                if attempt == self._max_retries:
+                if attempt == self._max_retries or not retry_connection_errors:
                     break
                 time.sleep(0.5 * attempt)
                 continue
@@ -241,7 +249,7 @@ class PostBridge:
                 return response
 
             if (
-                response.status_code in self.RETRYABLE_STATUS_CODES
+                response.status_code in retryable_statuses
                 and attempt < self._max_retries
             ):
                 time.sleep(0.5 * attempt)

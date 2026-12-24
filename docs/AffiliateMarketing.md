@@ -8,12 +8,13 @@ In your `config.json`, you need the following attributes filled out, so that the
 
 ```json
 {
-  "firefox_profile": "The path to your Firefox profile (used to log in to Twitter)",
   "headless": true,
   "ollama_base_url": "http://127.0.0.1:11434",
-  "threads": 4
+  "ollama_model": "llama3.2:3b"
 }
 ```
+
+The pitch is posted with a Twitter account that you created in MPV2 before, using the Firefox profile of that account. See [TwitterBot.md](./TwitterBot.md).
 
 ## Roadmap
 

@@ -1,19 +1,144 @@
-import os
-import io
-import re
 import csv
-import time
 import glob
-import shlex
-import zipfile
-import yagmail
-import requests
-import subprocess
+import html
+import io
+import os
 import platform
+import re
+import shutil
+import smtplib
+import ssl
+import subprocess
+import time
+import zipfile
 
-from cache import *
-from status import *
-from config import *
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+from urllib.parse import unquote
+
+import requests
+
+from cache import get_results_cache_path
+from config import (
+    ROOT_DIR,
+    get_email_credentials,
+    get_google_maps_scraper_niche,
+    get_google_maps_scraper_zip_url,
+    get_outreach_message_body_file,
+    get_outreach_message_subject,
+    get_scraper_timeout,
+)
+from status import error, info, question, success, warning
+
+# Seconds to wait for a connection, then for each read.
+REQUEST_TIMEOUT = (5, 10)
+SMTP_TIMEOUT = 30
+# Seconds the scraper gets to flush its results after being asked to stop.
+SCRAPER_STOP_TIMEOUT = 10
+# Limits for downloading a single website.
+MAX_PAGE_SECONDS = 20
+MAX_PAGE_BYTES = 3_000_000
+
+EMAIL_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._+-]{1,64}"
+    r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}\b"
+)
+
+# Compared after removing dots, dashes and underscores, so "no-reply" is covered.
+JUNK_LOCAL_PARTS = {
+    "abuse", "bounce", "bounces", "hostmaster", "mailerdaemon", "postmaster",
+    "root", "webmaster",
+    # Placeholders used in templates and form fields
+    "example", "filler", "name", "someone", "user", "username",
+    "youremail", "yourname",
+}
+JUNK_LOCAL_PREFIXES = ("noreply", "donotreply")
+
+# Subdomains are covered as well.
+JUNK_DOMAINS = {
+    "company.com", "domain.com", "email.com", "example.com", "example.net",
+    "example.org", "mysite.com", "sentry.io", "test.com", "website.com",
+    "wixpress.com", "yourcompany.com", "yourdomain.com", "yoursite.com",
+}
+
+# "logo@2x.png" looks like an address. Reserved TLDs never receive mail.
+JUNK_TLDS = {
+    "avif", "bmp", "css", "gif", "htm", "html", "ico", "jpeg", "jpg", "js",
+    "json", "pdf", "php", "png", "svg", "tiff", "webp", "woff",
+    "example", "invalid", "local", "localhost", "test",
+}
+
+
+class OutreachError(RuntimeError):
+    """
+    Raised when an outreach run cannot start or continue.
+    """
+
+
+def is_contactable_email(email: str) -> bool:
+    """
+    Checks whether an address found on a website is worth writing to.
+
+    Args:
+        email (str): The address to check
+
+    Returns:
+        contactable (bool): False for malformed, automated and placeholder addresses
+    """
+    email = email.strip().lower()
+    if not EMAIL_PATTERN.fullmatch(email):
+        return False
+
+    local, domain = email.split("@")
+    if local.startswith(".") or local.endswith(".") or ".." in local:
+        return False
+
+    name = re.sub(r"[._-]", "", local.split("+")[0])
+    if name in JUNK_LOCAL_PARTS or name.startswith(JUNK_LOCAL_PREFIXES):
+        return False
+
+    labels = domain.split(".")
+    if labels[-1] in JUNK_TLDS:
+        return False
+
+    return not any(".".join(labels[i:]) in JUNK_DOMAINS for i in range(len(labels)))
+
+
+def extract_emails(text: str) -> list[str]:
+    """
+    Finds the contactable email addresses in a page or a CSV field.
+
+    Args:
+        text (str): HTML or plain text
+
+    Returns:
+        emails (list[str]): Unique lowercase addresses, in order of appearance
+    """
+    # Addresses are often written as &#64;, %40 or \u0040 to hide them from bots.
+    text = re.sub(
+        r"\\u([0-9a-fA-F]{4})", lambda match: chr(int(match.group(1), 16)), text
+    )
+    text = unquote(html.unescape(text))
+
+    emails = [match.strip(".-").lower() for match in EMAIL_PATTERN.findall(text)]
+    return list(dict.fromkeys(filter(is_contactable_email, emails)))
+
+
+def html_to_text(body: str) -> str:
+    """
+    Creates the plain text alternative of an HTML email.
+
+    Args:
+        body (str): The HTML body
+
+    Returns:
+        text (str): The text without markup
+    """
+    body = re.sub(r"(?is)<(head|style|script)\b.*?</\1>", "", body)
+    body = re.sub(r"(?i)<br\s*/?>|</(p|div|h[1-6]|li|tr)>", "\n", body)
+    text = html.unescape(re.sub(r"<[^>]+>", "", body))
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    return "\n".join(line for line in lines if line)
 
 
 class Outreach:
@@ -28,41 +153,55 @@ class Outreach:
         Returns:
             None
         """
-        # Check if go is installed
-        self.go_installed = os.system("go version") == 0
-
         # Set niche
-        self.niche = get_google_maps_scraper_niche()
+        self.niche = (get_google_maps_scraper_niche() or "").strip()
 
         # Set email credentials
-        self.email_creds = get_email_credentials()
+        self.email_creds = get_email_credentials() or {}
 
     def _find_scraper_dir(self) -> str:
-        candidates = sorted(glob.glob("google-maps-scraper-*"))
-        for candidate in candidates:
-            if os.path.isdir(candidate) and os.path.exists(
-                os.path.join(candidate, "go.mod")
-            ):
+        """
+        Finds the extracted source of the scraper.
+
+        Returns:
+            path (str): The directory, or an empty string if there is none
+        """
+        for candidate in sorted(
+            glob.glob(os.path.join(glob.escape(ROOT_DIR), "google-maps-scraper-*"))
+        ):
+            if os.path.exists(os.path.join(candidate, "go.mod")):
                 return candidate
         return ""
+
+    def _get_binary_path(self) -> str:
+        """
+        Gets the path of the built scraper.
+
+        Returns:
+            path (str): The path to the scraper binary
+        """
+        extension = ".exe" if platform.system() == "Windows" else ""
+        return os.path.join(ROOT_DIR, f"google-maps-scraper{extension}")
 
     def is_go_installed(self) -> bool:
         """
         Check if go is installed.
 
         Returns:
-            bool: True if go is installed, False otherwise.
+            bool: True if go is installed and works, False otherwise.
         """
-        # Check if go is installed
+        go_path = shutil.which("go")
+        if not go_path:
+            return False
+
         try:
-            subprocess.call(["go", "version"])
-            return True
-        except Exception as e:
+            return subprocess.run([go_path, "version"], timeout=30).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
             return False
 
     def unzip_file(self, zip_link: str) -> None:
         """
-        Unzip the file.
+        Download and unzip the scraper.
 
         Args:
             zip_link (str): The link to the zip file.
@@ -71,16 +210,18 @@ class Outreach:
             None
         """
         if self._find_scraper_dir():
-            info("=> Scraper already unzipped. Skipping unzip.")
+            info(" => Scraper already unzipped. Skipping unzip.")
             return
 
-        r = requests.get(zip_link)
-        z = zipfile.ZipFile(io.BytesIO(r.content))
-        for member in z.namelist():
-            if ".." in member or member.startswith("/"):
-                warning(f"Skipping suspicious path in archive: {member}")
-                continue
-            z.extract(member)
+        response = requests.get(zip_link, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            for member in archive.namelist():
+                if ".." in member or member.startswith("/"):
+                    warning(f"Skipping suspicious path in archive: {member}")
+                    continue
+                archive.extract(member, ROOT_DIR)
 
     def build_scraper(self) -> None:
         """
@@ -89,205 +230,458 @@ class Outreach:
         Returns:
             None
         """
-        binary_name = (
-            "google-maps-scraper.exe"
-            if platform.system() == "Windows"
-            else "google-maps-scraper"
-        )
-        if os.path.exists(binary_name):
-            print(colored("=> Scraper already built. Skipping build.", "blue"))
+        binary_path = self._get_binary_path()
+        if os.path.exists(binary_path):
+            info(" => Scraper already built. Skipping build.")
             return
 
         scraper_dir = self._find_scraper_dir()
         if not scraper_dir:
-            raise FileNotFoundError(
+            raise OutreachError(
                 "Could not locate extracted google-maps-scraper directory."
             )
 
         subprocess.run(["go", "mod", "download"], cwd=scraper_dir, check=True)
         subprocess.run(["go", "build"], cwd=scraper_dir, check=True)
 
-        built_binary = os.path.join(scraper_dir, binary_name)
+        built_binary = os.path.join(scraper_dir, os.path.basename(binary_path))
         if not os.path.exists(built_binary):
-            raise FileNotFoundError(f"Expected built scraper binary at: {built_binary}")
+            raise OutreachError(f"Expected built scraper binary at: {built_binary}")
 
-        os.replace(built_binary, binary_name)
+        os.replace(built_binary, binary_path)
 
-    def run_scraper_with_args_for_30_seconds(self, args: str, timeout=300) -> None:
+    def run_scraper(self, args: list[str], timeout: float = 300) -> None:
         """
-        Run the scraper with the specified arguments for 30 seconds.
+        Run the scraper with the specified arguments.
 
         Args:
-            args (str): The arguments to run the scraper with.
-            timeout (int): The time to run the scraper for.
+            args (list[str]): The arguments to run the scraper with.
+            timeout (float): The seconds to let the scraper run for.
 
         Returns:
             None
         """
-        info(" => Running scraper...")
-        binary_name = (
-            "google-maps-scraper.exe"
-            if platform.system() == "Windows"
-            else "google-maps-scraper"
-        )
-        command = [os.path.join(os.getcwd(), binary_name)] + shlex.split(args)
+        info(f" => Running scraper for up to {timeout} seconds...")
+        process = subprocess.Popen([self._get_binary_path(), *args], cwd=ROOT_DIR)
+
         try:
-            scraper_process = subprocess.run(command, timeout=float(timeout))
-
-            if scraper_process.returncode == 0:
-                print(colored("=> Scraper finished successfully.", "green"))
+            if process.wait(timeout=float(timeout)) == 0:
+                success(" => Scraper finished successfully.")
             else:
-                print(colored("=> Scraper finished with an error.", "red"))
+                warning(f" => Scraper finished with exit code {process.returncode}.")
         except subprocess.TimeoutExpired:
-            print(colored("=> Scraper timed out.", "red"))
-        except Exception as e:
-            print(colored("An error occurred while running the scraper:", "red"))
-            print(str(e))
+            # Not a failure: v0.9.7 keeps running after its last result, and
+            # writes each result to the file as soon as it is found.
+            info(" => Scraper time is up. Using what it found so far.")
+        finally:
+            if process.poll() is None:
+                # A plain kill would leave the scraper's browser running.
+                process.terminate()
+                try:
+                    process.wait(timeout=SCRAPER_STOP_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
 
-    def get_items_from_file(self, file_name: str) -> list:
+    def scrape(self, output_path: str) -> None:
         """
-        Read and return items from a file.
+        Scrape the businesses of the niche into a new results file.
+
+        Args:
+            output_path (str): The path of the CSV file to write.
+
+        Returns:
+            None
+        """
+        # Results of an earlier run must never be mistaken for the ones of this run.
+        if os.path.exists(output_path):
+            os.remove(output_path)
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+
+        niche_path = os.path.join(ROOT_DIR, "niche.txt")
+        try:
+            with open(niche_path, "w", encoding="utf-8") as file:
+                file.write(self.niche + "\n")
+
+            self.run_scraper(
+                ["-input", niche_path, "-results", output_path],
+                timeout=get_scraper_timeout(),
+            )
+        finally:
+            if os.path.exists(niche_path):
+                os.remove(niche_path)
+
+        if not os.path.exists(output_path):
+            raise OutreachError(
+                f"Scraper output not found at {output_path}. "
+                "Check the scraper output above and your configuration."
+            )
+
+    def get_items_from_file(self, file_name: str) -> list[dict]:
+        """
+        Read the scraped businesses from a CSV file.
 
         Args:
             file_name (str): The name of the file to read from.
 
         Returns:
-            list: The items from the file.
+            items (list[dict]): One dictionary per business, keyed by column name.
         """
-        # Read and return items from a file
-        with open(file_name, "r", errors="ignore") as f:
-            items = f.readlines()
-            items = [item.strip() for item in items[1:]]
-            return items
+        with open(file_name, "r", newline="", encoding="utf-8", errors="replace") as file:
+            reader = csv.DictReader(file, restval="")
+            columns = reader.fieldnames
+            # The scraper creates the file first and writes the header with the
+            # first result, so an empty file means that nothing was found.
+            if columns is None:
+                return []
 
-    def set_email_for_website(self, index: int, website: str, output_file: str):
-        """Extracts an email address from a website and updates a CSV file with it.
+            missing = {"title", "website"} - set(columns)
+            if missing:
+                raise OutreachError(
+                    f"Scraper output has no column named {' or '.join(sorted(missing))}. "
+                    f"Columns: {', '.join(columns)}"
+                )
 
-        This method sends a GET request to the specified website, searches for the
-        first email address in the HTML content, and appends it to the specified
-        row in a CSV file. If no email address is found, no changes are made to
-        the CSV file.
+            items = list(reader)
+
+        for item in items:
+            item.pop(None, None)
+        return items
+
+    def save_items_to_file(self, items: list[dict], file_name: str) -> None:
+        """
+        Write the businesses, including the emails that were found, to a CSV file.
 
         Args:
-            index (int): The row index in the CSV file where the email should be appended.
-            website (str): The URL of the website to extract the email address from.
-            output_file (str): The path to the CSV file to update with the extracted email."""
-        # Extract and set an email for a website
-        email = ""
-
-        r = requests.get(website)
-        if r.status_code == 200:
-            # Define a regular expression pattern to match email addresses
-            email_pattern = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,7}\b"
-
-            # Find all email addresses in the HTML string
-            email_addresses = re.findall(email_pattern, r.text)
-
-            email = email_addresses[0] if len(email_addresses) > 0 else ""
-
-        if email:
-            print(f"=> Setting email {email} for website {website}")
-            with open(output_file, "r", newline="", errors="ignore") as csvfile:
-                csvreader = csv.reader(csvfile)
-                items = list(csvreader)
-                items[index].append(email)
-
-            with open(output_file, "w", newline="", errors="ignore") as csvfile:
-                csvwriter = csv.writer(csvfile)
-                csvwriter.writerows(items)
-
-    def start(self) -> None:
-        """
-        Start the outreach process.
+            items (list[dict]): The businesses to write.
+            file_name (str): The name of the file to write to.
 
         Returns:
             None
         """
-        # Check if go is installed
-        if not self.is_go_installed():
-            error("Go is not installed. Please install go and try again.")
-            return
+        with open(file_name, "w", newline="", encoding="utf-8") as file:
+            writer = csv.DictWriter(file, fieldnames=list(items[0]))
+            writer.writeheader()
+            writer.writerows(items)
 
-        # Unzip the scraper
-        self.unzip_file(get_google_maps_scraper_zip_url())
+    def fetch_website(self, website: str) -> str:
+        """
+        Download the page of a business.
 
-        # Build the scraper
+        Args:
+            website (str): The URL of the website.
+
+        Returns:
+            page (str): The HTML, or an empty string if the page is not available.
+        """
+        deadline = time.monotonic() + MAX_PAGE_SECONDS
+        try:
+            with requests.get(website, timeout=REQUEST_TIMEOUT, stream=True) as response:
+                if response.status_code != 200:
+                    warning(
+                        f" => Website {website} returned HTTP {response.status_code}. Skipping..."
+                    )
+                    return ""
+
+                content = b""
+                for chunk in response.iter_content(8192):
+                    content += chunk
+                    if len(content) >= MAX_PAGE_BYTES or time.monotonic() > deadline:
+                        break
+        except (requests.RequestException, ValueError) as err:
+            warning(f" => Website {website} is not reachable: {err}")
+            return ""
+
+        # Email addresses are ASCII, so the declared charset does not matter.
+        return content.decode("utf-8", errors="replace")
+
+    def find_email(self, item: dict) -> str:
+        """
+        Find the email address of a business.
+
+        Args:
+            item (dict): The business, as returned by get_items_from_file.
+
+        Returns:
+            email (str): The address, or an empty string if none was found.
+        """
+        # Newer scraper versions can collect emails themselves; v0.9.7 cannot.
+        emails = extract_emails(item.get("emails") or "")
+
+        website = item["website"].strip()
+        if not emails and website.startswith(("http://", "https://")):
+            emails = extract_emails(self.fetch_website(website))
+
+        return emails[0] if emails else ""
+
+    def collect_recipients(self, items: list[dict]) -> list[dict]:
+        """
+        Find an email address for every business and set it as item["email"].
+
+        Args:
+            items (list[dict]): The scraped businesses.
+
+        Returns:
+            recipients (list[dict]): "company" and "email" of each business to
+                contact. Every address appears only once.
+        """
+        recipients = {}
+        for item in items:
+            # Control characters would break the subject header and the terminal.
+            company = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", item["title"]).split())
+            item["email"] = self.find_email(item)
+
+            if not item["email"]:
+                warning(f" => No email found for {company}. Skipping...")
+            elif item["email"] in recipients:
+                info(f" => {item['email']} is already on the list. Skipping {company}...")
+            else:
+                recipients[item["email"]] = {"company": company, "email": item["email"]}
+
+        return list(recipients.values())
+
+    def confirm_recipients(self, recipients: list[dict], subject: str) -> bool:
+        """
+        Show who will be contacted and ask for permission to send.
+
+        Args:
+            recipients (list[dict]): The recipients to show.
+            subject (str): The subject template of the message.
+
+        Returns:
+            confirmed (bool): True only if the user explicitly answered yes.
+        """
+        info(f" => Subject: {subject}")
+        info(f" => {len(recipients)} recipient(s):")
+        for number, recipient in enumerate(recipients, start=1):
+            print(f"    {number}. {recipient['email']} ({recipient['company']})")
+
+        try:
+            answer = question(
+                "Send the email to everyone on this list? Only confirm if you are "
+                "allowed to contact them. (Yes/No): "
+            )
+        except EOFError:
+            return False
+
+        return answer.strip().lower() in ("y", "yes")
+
+    def connect_smtp(self) -> smtplib.SMTP:
+        """
+        Open an encrypted connection to the configured SMTP server and log in.
+
+        Returns:
+            connection (smtplib.SMTP): The logged in connection.
+        """
+        host = self.email_creds["smtp_server"]
+        port = int(self.email_creds["smtp_port"])
+        context = ssl.create_default_context()
+
+        # Port 465 expects TLS right away, all others upgrade using STARTTLS.
+        if port == 465:
+            connection = smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT, context=context)
+        else:
+            connection = smtplib.SMTP(host, port, timeout=SMTP_TIMEOUT)
+
+        try:
+            if port != 465:
+                connection.starttls(context=context)
+            connection.login(self.email_creds["username"], self.email_creds["password"])
+        except BaseException:
+            connection.close()
+            raise
+
+        return connection
+
+    def build_message(self, recipient: dict, subject: str, body: str) -> EmailMessage:
+        """
+        Create the email for a business.
+
+        Args:
+            recipient (dict): The recipient, with "company" and "email".
+            subject (str): The subject template.
+            body (str): The HTML body template.
+
+        Returns:
+            message (EmailMessage): The message to send.
+        """
+        html_body = body.replace("{{COMPANY_NAME}}", html.escape(recipient["company"]))
+
+        message = EmailMessage()
+        message["Subject"] = subject.replace("{{COMPANY_NAME}}", recipient["company"])
+        message["From"] = self.email_creds["username"]
+        message["To"] = recipient["email"]
+        message["Date"] = formatdate(localtime=True)
+        message["Message-ID"] = make_msgid(
+            domain=self.email_creds["username"].split("@")[-1]
+        )
+        message.set_content(html_to_text(html_body))
+        message.add_alternative(html_body, subtype="html")
+        return message
+
+    def send_emails(self, recipients: list[dict], subject: str, body: str) -> int:
+        """
+        Send the message to all recipients using one SMTP connection.
+
+        Args:
+            recipients (list[dict]): The confirmed recipients.
+            subject (str): The subject template.
+            body (str): The HTML body template.
+
+        Returns:
+            sent (int): The amount of emails the server accepted.
+        """
+        sent = 0
+        connection = self.connect_smtp()
+        try:
+            for recipient in recipients:
+                if connection is None:
+                    connection = self.connect_smtp()
+
+                info(f" => Sending email to {recipient['email']}...")
+                try:
+                    connection.send_message(self.build_message(recipient, subject, body))
+                except (
+                    smtplib.SMTPRecipientsRefused,
+                    smtplib.SMTPResponseException,
+                ) as err:
+                    error(f" => {recipient['email']} was not accepted: {err}")
+                    if connection.sock is None:  # closed by smtplib after a 421 reply
+                        connection = None
+                except OSError as err:
+                    # The server may have taken the message before the connection
+                    # broke, so trying again could deliver it twice.
+                    error(f" => Connection lost while sending to {recipient['email']}: {err}")
+                    connection.close()
+                    connection = None
+                else:
+                    sent += 1
+                    success(f" => Sent email to {recipient['email']}")
+        finally:
+            if connection is not None:
+                try:
+                    connection.quit()
+                except (smtplib.SMTPException, OSError):
+                    connection.close()
+
+        return sent
+
+    def load_message(self) -> tuple[str, str]:
+        """
+        Check everything that is needed to send emails and load the message.
+
+        Returns:
+            message (tuple[str, str]): The subject and the HTML body templates.
+        """
+        if not self.niche:
+            raise OutreachError('"google_maps_scraper_niche" is empty in config.json.')
+
+        for key in ("smtp_server", "smtp_port", "username", "password"):
+            if not self.email_creds.get(key):
+                raise OutreachError(f'"{key}" is empty in the "email" section of config.json.')
+        if not str(self.email_creds["smtp_port"]).isdigit():
+            raise OutreachError(
+                '"smtp_port" in the "email" section of config.json must be a number.'
+            )
+        if "@" not in self.email_creds["username"]:
+            raise OutreachError(
+                '"username" in the "email" section of config.json must be a full email address.'
+            )
+
+        try:
+            has_time_to_scrape = float(get_scraper_timeout()) > 0
+        except (TypeError, ValueError):
+            has_time_to_scrape = False
+        if not has_time_to_scrape:
+            raise OutreachError(
+                '"scraper_timeout" in config.json must be a number of seconds greater than 0. '
+                "The scraper never stops by itself, so there is no value for unlimited time."
+            )
+
+        subject = " ".join((get_outreach_message_subject() or "").split())
+        if not subject:
+            raise OutreachError('"outreach_message_subject" is empty in config.json.')
+
+        body_file = get_outreach_message_body_file()
+        if not body_file:
+            raise OutreachError('"outreach_message_body_file" is empty in config.json.')
+
+        body_path = os.path.join(ROOT_DIR, os.path.expanduser(body_file))
+        if not os.path.isfile(body_path):
+            raise OutreachError(
+                f"Email body not found at {body_path}. Create this HTML file or change "
+                '"outreach_message_body_file" in config.json.'
+            )
+
+        try:
+            with open(body_path, "r", encoding="utf-8") as file:
+                body = file.read()
+        except UnicodeDecodeError as err:
+            raise OutreachError(f"Email body {body_path} is not saved as UTF-8.") from err
+        if not body.strip():
+            raise OutreachError(f"Email body {body_path} is empty.")
+
+        return subject, body
+
+    def run(self) -> None:
+        """
+        Scrape businesses, find their email addresses and contact them.
+
+        Returns:
+            None
+        """
+        # Check everything the user can fix before spending minutes on scraping
+        subject, body = self.load_message()
+
+        if not os.path.exists(self._get_binary_path()):
+            if not self.is_go_installed():
+                raise OutreachError(
+                    "Go is not installed. Please install it from https://go.dev/dl/ and try again."
+                )
+            self.unzip_file(get_google_maps_scraper_zip_url())
         self.build_scraper()
 
-        # Write the niche to a file
-        with open("niche.txt", "w") as f:
-            f.write(self.niche)
-
         output_path = get_results_cache_path()
-        message_subject = get_outreach_message_subject()
-        message_body = get_outreach_message_body_file()
+        self.scrape(output_path)
 
-        # Run
-        self.run_scraper_with_args_for_30_seconds(
-            f'-input niche.txt -results "{output_path}"', timeout=get_scraper_timeout()
-        )
-
-        if not os.path.exists(output_path):
-            error(
-                f" => Scraper output not found at {output_path}. Check scraper logs and configuration."
-            )
-            os.remove("niche.txt")
-            return
-
-        # Get the items from the file
         items = self.get_items_from_file(output_path)
+        if not items:
+            warning(f' => No businesses found for "{self.niche}".')
+            return
         success(f" => Scraped {len(items)} items.")
 
-        # Remove the niche file
-        os.remove("niche.txt")
+        recipients = self.collect_recipients(items)
+        self.save_items_to_file(items, output_path)
+        if not recipients:
+            warning(" => No email addresses found. Nothing to send.")
+            return
 
-        time.sleep(2)
+        if not self.confirm_recipients(recipients, subject):
+            info(f" => No emails sent. The results are saved at {output_path}")
+            return
 
-        # Create a yagmail SMTP client outside the loop
-        yag = yagmail.SMTP(
-            user=self.email_creds["username"],
-            password=self.email_creds["password"],
-            host=self.email_creds["smtp_server"],
-            port=self.email_creds["smtp_port"],
-        )
+        sent = self.send_emails(recipients, subject, body)
+        success(f" => Sent {sent} of {len(recipients)} emails.")
 
-        # Get the email for each business
-        for index, item in enumerate(items, start=1):
-            try:
-                # Check if the item"s website is valid
-                website = item.split(",")
-                website = [w for w in website if w.startswith("http")]
-                website = website[0] if len(website) > 0 else ""
-                if website != "":
-                    test_r = requests.get(website)
-                    if test_r.status_code == 200:
-                        self.set_email_for_website(index, website, output_path)
+    def start(self) -> None:
+        """
+        Start the outreach process. Problems are reported, not raised.
 
-                        # Send emails using the existing SMTP connection
-                        receiver_email = item.split(",")[-1]
-
-                        if "@" not in receiver_email:
-                            warning(f" => No email provided. Skipping...")
-                            continue
-
-                        company_name = item.split(",")[0]
-                        subject = message_subject.replace(
-                            "{{COMPANY_NAME}}", company_name
-                        )
-                        with open(message_body, "r") as f:
-                            body = f.read().replace("{{COMPANY_NAME}}", company_name)
-
-                        info(f" => Sending email to {receiver_email}...")
-
-                        yag.send(
-                            to=receiver_email,
-                            subject=subject,
-                            contents=body,
-                        )
-
-                        success(f" => Sent email to {receiver_email}")
-                    else:
-                        warning(f" => Website {website} is invalid. Skipping...")
-            except Exception as err:
-                error(f" => Error: {err}...")
-                continue
+        Returns:
+            None
+        """
+        try:
+            self.run()
+        except smtplib.SMTPAuthenticationError as err:
+            error(
+                f" => The SMTP server rejected your login: {err}. "
+                "Gmail needs an app password instead of your account password."
+            )
+        except (
+            OutreachError,
+            OSError,  # includes requests and smtplib errors
+            csv.Error,
+            subprocess.CalledProcessError,
+            zipfile.BadZipFile,
+        ) as err:
+            error(f" => Outreach stopped: {err}")

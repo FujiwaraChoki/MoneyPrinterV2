@@ -1,6 +1,11 @@
+import json
 import os
 import sys
+import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -12,6 +17,8 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 from classes.PostBridge import PostBridge
+from classes.PostBridge import PostBridgeClientError
+from post_bridge_integration import maybe_crosspost_youtube_short
 
 
 class MockResponse:
@@ -150,6 +157,103 @@ class PostBridgeClientTests(unittest.TestCase):
         self.assertEqual(stream.seek.call_count, 2)
         stream.seek.assert_any_call(0)
         sleep_mock.assert_called_once()
+
+
+class FakePostBridge(BaseHTTPRequestHandler):
+    """Answers like the API documented at https://api.post-bridge.com/reference."""
+
+    protocol_version = "HTTP/1.1"
+
+    def _answer(self) -> None:
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.server.requests.append((self.command, self.path, body))
+
+        path = self.path.split("?")[0]
+        status, answer = self.server.answers[path]
+        if status is None:
+            # The request was processed, but the connection broke before the answer
+            self.close_connection = True
+            return
+
+        content = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    do_GET = do_POST = do_PUT = _answer
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+class PostBridgeHttpTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakePostBridge)
+        self.server.requests = []
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.server.answers = {
+            # Documented to answer with 201, unlike the other endpoints
+            "/v1/media/create-upload-url": (
+                201,
+                {"media_id": "media-1", "upload_url": f"{self.base}/signed"},
+            ),
+            "/signed": (200, {}),
+            "/v1/posts": (200, {"id": "post-1", "warnings": None}),
+        }
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+        for patcher in (
+            patch.object(PostBridge, "API_BASE", f"{self.base}/v1"),
+            patch("classes.PostBridge.time.sleep"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        media_file = tempfile.NamedTemporaryFile(suffix=".mp4")
+        media_file.write(b"video")
+        media_file.flush()
+        self.addCleanup(media_file.close)
+        self.media_path = media_file.name
+
+    def test_upload_media_accepts_the_created_status(self) -> None:
+        self.assertEqual(PostBridge("token").upload_media(self.media_path), "media-1")
+        self.assertEqual(self.server.requests[-1], ("PUT", "/signed", b"video"))
+
+    def test_crosspost_succeeds_without_warnings_in_the_answer(self) -> None:
+        settings = {
+            "enabled": True,
+            "api_key": "token",
+            "platforms": ["tiktok"],
+            "account_ids": [12],
+            "auto_crosspost": True,
+        }
+        with patch("post_bridge_integration.get_post_bridge_config", return_value=settings):
+            result = maybe_crosspost_youtube_short(self.media_path, "My title", interactive=False)
+
+        self.assertIs(result, True)
+        self.assertEqual(json.loads(self.server.requests[-1][2])["media"], ["media-1"])
+
+    def test_create_post_is_not_repeated_when_the_post_may_exist(self) -> None:
+        for answer in ((500, {"message": "oops"}), (None, None)):
+            with self.subTest(answer=answer):
+                self.server.requests.clear()
+                self.server.answers["/v1/posts"] = answer
+
+                with self.assertRaises(PostBridgeClientError):
+                    PostBridge("token").create_post("Hello", [12])
+
+                self.assertEqual(len(self.server.requests), 1)
+
+    def test_other_requests_are_repeated_after_a_server_error(self) -> None:
+        self.server.answers["/v1/social-accounts"] = (503, {"message": "busy"})
+
+        with self.assertRaises(PostBridgeClientError):
+            PostBridge("token").list_social_accounts()
+
+        self.assertEqual(len(self.server.requests), 3)
 
 
 if __name__ == "__main__":

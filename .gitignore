@@ -3,7 +3,10 @@ config.json
 .mp/
 venv/
 Songs/
-google-maps-scraper-0.9.7/
+/output/
+/google-maps-scraper
+/google-maps-scraper-*/
+/outreach_message.html
 niche.txt
 *.exe
 auto.sh
