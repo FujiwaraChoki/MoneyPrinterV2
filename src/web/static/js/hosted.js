@@ -26,6 +26,15 @@ export function forgetWaitingTopic() {
   }
 }
 
+/** Whether new users go to the first steps by themselves. They can skip them, see src/hosted/landing/js/start.js */
+export function wantsStart() {
+  try {
+    return !sessionStorage.getItem("mpv2-skipped-start");
+  } catch {
+    return false;
+  }
+}
+
 /** These pages have no navigation around them, and work with and without a login. */
 export const isOutside = (hash) => /^#\/(?:login|signup|about|password\/.*)$/.test(hash);
 
@@ -123,7 +132,7 @@ function about() {
     h("h1", {}, "What is stored"),
     part("About you", "Your email address, a hash of your password, and when you last logged in. There is one cookie, which keeps you logged in. Nothing here tracks you."),
     !state.hosted.is_included && part("Your keys", "The keys you enter are saved on this server without encryption, because it uses them to call the services for you. Other users cannot read them. They are never shown again, and only sent to the service they belong to. Use keys with a spending limit, and revoke them there when you stop using MoneyPrinter."),
-    part("Your Shorts", `Videos and their texts are deleted ${plural(days, "day", "days")} after they were made. Download what you want to keep.`,
+    part("Your Shorts", `Videos, previews and their texts are deleted ${plural(days, "day", "days")} after they were made. Download what you want to keep.`,
       videoHost && `The video files are kept at ${videoHost}. Only links that this server makes for you open them, and each works for one hour.`,
       state.hosted.is_included
         ? "To make a Short, your topic and what you wrote about your channel go to a language model through OpenRouter, search words go to Pexels, and the script goes to Microsoft if you use one of its voices. They do not learn who you are from us."

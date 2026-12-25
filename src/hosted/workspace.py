@@ -19,6 +19,7 @@ from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 import drafts
+import previews
 
 from cache import get_accounts
 from config import DEFAULTS, get_included_services, use_data_dir
@@ -26,6 +27,7 @@ from hosted.billing import Billing, BillingError
 from hosted.limits import Limits
 from hosted.rates import RateLimiter
 from hosted.render import Slots, WorkError, WorkTimeout, run_worker
+from hosted.start import add_start_routes
 from hosted.storage import KEY_PATTERN, Storage, StorageError, get_key
 from hosted.store import Store, StoreError
 from web import settings
@@ -630,6 +632,7 @@ class Workspaces:
                     # The files of the page are at the end and would hide everything after
                     static = app.router.routes.pop()
                     _add_user_routes(app, dashboard)
+                    add_start_routes(app, dashboard)
                     app.router.routes.append(static)
                     self._open[user_id] = (dashboard, app)
                 dashboard, app = self._open[user_id]
@@ -729,6 +732,8 @@ class Workspaces:
                     # Only a crash in the middle of delete() leaves one behind
                     shutil.rmtree(folder, ignore_errors=True)
                     continue
+                with use_data_dir(folder):
+                    previews.delete_preview(older_than=self.server.limits.days_kept * 24 * 3600)
                 if os.listdir(os.path.join(folder, "output")):
                     self._delete_old_drafts(user_id, folder)
             except (OSError, ValueError, drafts.DraftError) as err:

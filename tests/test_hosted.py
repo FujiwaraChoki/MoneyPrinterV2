@@ -20,7 +20,7 @@ import config
 import drafts
 
 from config import ConfigError, get_data_dir, use_data_dir
-from hosted import render, workspace
+from hosted import render, start, workspace
 from hosted.limits import Limits, LimitsError, load_limits
 from hosted.mail import Mailer, MailError
 from hosted.render import Slots, WorkError, WorkTimeout, run_worker
@@ -888,6 +888,114 @@ def test_nobody_needs_keys_if_the_operator_pays(included, app, join, monkeypatch
     assert ann.send("PATCH", "/api/settings", {"values": {"tts_provider": "edge"}}).status_code == 200
     assert ann.get("/api/models").status_code == 404
     assert ann.get("/api/session").json()["hosted"]["is_included"]
+
+
+START = {"subject": "Cats", "language": "English", "persona": "Dry"}
+
+
+@pytest.fixture
+def press(monkeypatch):
+    """Finds ideas and makes previews without any service. "broken" fails."""
+    tasks = []
+
+    def run(data_dir, task, report, minutes):
+        tasks.append(task)
+        if task.get("topic") == "broken":
+            raise WorkError("It failed.")
+        if task["kind"] == "start":
+            return {"name": "Purr Review", "topics": ["Why cats purr"]}
+        folder = os.path.join(data_dir, "preview")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "0123abcd-0.jpg"), "wb") as file:
+            file.write(b"photo")
+        with open(os.path.join(folder, "preview.json"), "w", encoding="utf-8") as file:
+            json.dump({"id": "0123abcd", "is_ready": True, "account_id": task["account_id"], "topic": task["topic"],
+                       "scenes": [{"narration": "Cats purr.", "image": "0123abcd-0.jpg", "start": 0, "end": 1}],
+                       "credits": [], "voice": "", "loudness": [], "words": []}, file)
+        return {"preview_id": "0123abcd"}
+
+    monkeypatch.setattr(start, "run_worker", run)
+    run.tasks = tasks
+    return run
+
+
+def preview(visitor, topic="Why cats purr", **values):
+    response = visitor.post("/api/start/preview", {**START, "name": "Purr Review", "topic": topic, **values})
+    if response.status_code == 200:
+        return wait_for_job(visitor, response.json()["id"])
+    return response
+
+
+def wait_for_job(visitor, job_id):
+    app, email = visitor.client.app, visitor.get("/api/session").json()["hosted"]["email"]
+    return next(job for job in wait_for_jobs(app, email) if job["id"] == job_id)
+
+
+def test_a_preview_before_anybody_pays(included, app, join, press):
+    ann, bob = join(app), join(app, "bob@example.com", "192.0.2.2")
+    assert ann.get("/start").status_code == 200
+    assert ann.get("/api/start").json() == {"preview": None, "account": None, "previews_left": 3}
+
+    ideas = wait_for_job(ann, ann.post("/api/start/ideas", START).json()["id"])
+    assert ideas["result"] == {"name": "Purr Review", "topics": ["Why cats purr"]}
+    assert preview(ann, topic="Why  cats purr")["status"] == "done"
+    found = ann.get("/api/start").json()
+    assert found["preview"]["topic"] == "Why cats purr" and found["previews_left"] == 2
+    assert (found["account"]["nickname"], found["account"]["persona"]) == ("Purr Review", "Dry")
+    with use_data_dir(get_dashboard(app).folder):
+        # The voice they have heard
+        assert config.get_tts_provider() == "edge"
+    assert ann.get("/api/start/files/0123abcd-0.jpg").content == b"photo"
+    for name in ("preview.json", "0123abcd-1.jpg", "..%2Fconfig.json"):
+        assert ann.get(f"/api/start/files/{name}").status_code == 404
+    # Nobody else sees it
+    assert bob.get("/api/start").json()["preview"] is None
+    assert bob.get("/api/start/files/0123abcd-0.jpg").status_code == 404
+    assert Visitor(app).get("/api/start").status_code == 401
+
+    # Another topic changes the channel, it does not add one
+    preview(ann, topic="Why cats sleep", name="Nap Review", account_id=found["account"]["id"])
+    accounts = ann.get("/api/accounts").json()
+    assert "Nap Review" in json.dumps(accounts) and "Purr Review" not in json.dumps(accounts)
+
+
+def test_the_limits_of_previews(included, make_app, join, press):
+    app = make_app(previews_per_day=2, total_previews_per_day=3)
+    ann, bob = join(app), join(app, "bob@example.com", "192.0.2.2")
+    assert preview(ann, topic="broken")["error"] == "It failed."
+    assert ann.get("/api/start").json()["previews_left"] == 2
+    assert preview(ann)["status"] == preview(ann)["status"] == "done"
+    refused = preview(ann)
+    assert refused.status_code == 429 and "2 free previews" in refused.text
+    assert preview(bob)["status"] == "done"
+    refused = preview(bob)
+    assert refused.status_code == 503 and "tomorrow" in refused.text
+    assert bob.get("/api/start").json()["previews_left"] == 0
+    assert preview(bob, topic="  ").status_code == 400
+
+
+def test_everybody_together_gets_a_few_previews_per_hour(included, make_app, join, press):
+    app = make_app(total_previews_per_hour=1)
+    ann = join(app)
+    assert preview(ann)["status"] == "done"
+    assert preview(ann).status_code == 503
+    # Six ideas for every preview
+    for _ in range(6):
+        wait_for_job(ann, ann.post("/api/start/ideas", START).json()["id"])
+    assert ann.post("/api/start/ideas", START).status_code == 503
+
+
+def test_there_are_no_previews_with_the_keys_of_users(app, join, press):
+    ann = join(app)
+    assert preview(ann).status_code == 404 and ann.post("/api/start/ideas", START).status_code == 404
+    assert ann.get("/api/start").json()["previews_left"] == 0 and not press.tasks
+
+
+def test_texts_are_sent_compressed_and_videos_are_not(app):
+    visitor = Visitor(app)
+    assert visitor.get("/js/app.js", **{"Accept-Encoding": "gzip"}).headers["content-encoding"] == "gzip"
+    assert visitor.get("/landing/js/start.js", **{"Accept-Encoding": "gzip"}).headers["content-encoding"] == "gzip"
+    assert "content-encoding" not in visitor.get("/landing/media/voices/german.mp3", **{"Accept-Encoding": "gzip"}).headers
 
 
 def test_the_keys_of_the_operator_need_the_right_names(app, join, monkeypatch, included):

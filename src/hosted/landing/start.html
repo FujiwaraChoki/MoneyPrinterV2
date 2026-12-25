@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#ffc61a">
+  <title>Your first Short - MoneyPrinter</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preload" href="landing/fonts/instrument.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="landing/start.css">
+  <script type="module" src="landing/js/start.js"></script>
+</head>
+<body>
+  <div class="stage" aria-hidden="true"><canvas id="mint"></canvas></div>
+  <header>
+    <a class="brand" href="/app"><img src="icon.svg" alt="" width="30" height="30"><span>MoneyPrinter</span></a>
+    <ol class="inks" aria-label="Steps"></ol>
+    <button class="plain" id="skip" type="button">Skip</button>
+  </header>
+  <main id="main" tabindex="-1">
+    <noscript><p>This page needs JavaScript. Turn it on and reload.</p></noscript>
+  </main>
+  <p class="spoken-status" role="status" aria-live="polite"></p>
+</body>
+</html>

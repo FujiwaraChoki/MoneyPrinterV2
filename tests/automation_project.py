@@ -82,7 +82,8 @@ class FakeYouTube:
         self.quits = 0
         type(self).instances.append(self)
 
-    def generate_video(self, tts, topic=None):
+    def generate_video(self, tts, topic=None, preview=None):
+        self.preview = preview
         self.tts = tts
         if self.on_progress:
             self.on_progress("topic", 0.0, "Finding a topic")

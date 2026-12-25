@@ -18,6 +18,7 @@ import traceback
 import uvicorn
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -43,6 +44,7 @@ EVENT_PATH = "/api/billing/events"
 # What visitors see first, and what users see
 LANDING_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "landing")
 LANDING_PAGE = os.path.join(LANDING_DIR, "index.html")
+START_PAGE = os.path.join(LANDING_DIR, "start.html")
 APP_PAGE = os.path.join(STATIC_DIR, "index.html")
 
 TIDY_SECONDS = 10 * 60
@@ -237,6 +239,39 @@ def _add_public_routes(
         return log_in(user_id, request)
 
 
+class PageFiles:
+    """Sends the files of the pages, the texts among them compressed. Videos are compressed already."""
+
+    def __init__(self, directory: str, html: bool = False) -> None:
+        """
+        Constructor for PageFiles Class.
+
+        Args:
+            directory (str): The folder
+            html (bool): Whether an address without a file gets the page
+
+        Returns:
+            None
+        """
+        self._files = StaticFiles(directory=directory, html=html)
+        self._compressed = GZipMiddleware(self._files, minimum_size=1000, compresslevel=6)
+
+    async def __call__(self, scope, receive, send) -> None:
+        """
+        Handles a request.
+
+        Args:
+            scope (dict): The ASGI scope
+            receive (Callable): Gets the next message of the client
+            send (Callable): Sends a message to the client
+
+        Returns:
+            None
+        """
+        is_text = scope.get("path", "").endswith((".js", ".css", ".svg", ".ttf"))
+        await (self._compressed if is_text else self._files)(scope, receive, send)
+
+
 class HostedApp:
     """The ASGI application that sends each request to the right place."""
 
@@ -266,8 +301,8 @@ class HostedApp:
         _add_error_handlers(self._public)
         _add_public_routes(self._public, self.workspaces.server, mailer)
         self._add_pages(limits)
-        self._public.mount("/landing", StaticFiles(directory=LANDING_DIR), name="landing")
-        self._public.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+        self._public.mount("/landing", PageFiles(LANDING_DIR), name="landing")
+        self._public.mount("/", PageFiles(STATIC_DIR, html=True), name="static")
 
     def _add_pages(self, limits: Limits) -> None:
         """
@@ -301,6 +336,10 @@ class HostedApp:
             if self.store.get_session_user(self._read_session(request.scope)) is None:
                 return HTMLResponse(write_landing(), headers=headers)
             return FileResponse(APP_PAGE, headers=headers)
+
+        @self._public.api_route("/start", methods=["GET", "HEAD"])
+        async def show_first_steps() -> FileResponse:
+            return FileResponse(START_PAGE, headers={"Cache-Control": "no-cache"})
 
         @self._public.api_route("/app", methods=["GET", "HEAD"])
         async def show_app() -> FileResponse:

@@ -63,6 +63,9 @@ Set them in `moneyprinter.env`, then run the last command again.
 | `MPV2_ACCOUNTS` | `10` | Channels per user. |
 | `MPV2_DAYS_KEPT` | `7` | Then a Short is deleted. |
 | `MPV2_TOTAL_SHORTS_PER_DAY` | `40` | For all users together. |
+| `MPV2_PREVIEWS_PER_DAY` | `3` | Free previews for each user, see [below](#the-first-minutes-of-a-user). |
+| `MPV2_TOTAL_PREVIEWS_PER_DAY` | `40` | For all users together. Every preview needs about seven searches at Pexels. |
+| `MPV2_TOTAL_PREVIEWS_PER_HOUR` | `12` | The same per hour. |
 | `MPV2_TOTAL_WAITING` | `20` | The length of the queue. |
 | `MPV2_TOTAL_GIGABYTES` | `20` | The files of all users. |
 | `MPV2_FREE_GIGABYTES` | `10` | Nothing new is made if the disk has less space than this. |
@@ -139,6 +142,12 @@ People pay, change their card and cancel on pages of Stripe. The server never tr
 Visitors see `src/hosted/landing/index.html` at `/`, people who are logged in see the app. The app is always at `/app`.
 
 The page draws a printing press with WebGL. It shows the topic a visitor types, takes the limits from your settings, and hands the topic over to the new account. Without WebGL there is a picture of the press instead, and nothing moves for people who turned animations off. All of it comes from your server: [three.js](https://threejs.org) (MIT), the font Instrument Sans (OFL), and three Shorts that MoneyPrinter rendered.
+
+## The first minutes of a user
+
+If the server has its [own keys](#texts-and-images), new users come to `/start` after signing up. They answer four questions, and the press makes a preview of their first Short: the real script, the real photos and the real voice, played by the browser. Nothing is rendered, so a preview takes about 25 seconds and hardly any computing time, also for people who have not paid yet. The Short they print afterwards is made of the same parts.
+
+Previews cost you requests to the language model and to Pexels. This is why there are limits per user and for everybody. Whoever reaches one sees when it goes on, and can still subscribe and use the app. A preview is deleted together with the Shorts, after `MPV2_DAYS_KEPT` days.
 
 ## Looking after it
 

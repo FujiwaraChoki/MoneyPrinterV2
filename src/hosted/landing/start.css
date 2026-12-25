@@ -1,0 +1,194 @@
+/*
+ * The first steps of a new user. The same loud ink as landing.css: one colour for the ground,
+ * white paper, black type. js/start.js sets --ground, and js/mint.js draws the note over
+ * every .slot, so the layout of the page decides where the paper is.
+ */
+
+@font-face {
+  font-family: "Instrument";
+  src: url("fonts/instrument.woff2") format("woff2");
+  font-weight: 400 700;
+  font-stretch: 75% 100%;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Captions";
+  src: url("fonts/captions.ttf");
+  font-display: block;
+}
+
+:root { color-scheme: light; --ground: #ffc61a; --ink: #141416; --paper: #fff; --gutter: clamp(20px, 5vw, 88px); --bar: 76px; }
+.is-dark { color-scheme: dark; --ink: #fff; --paper: #26262a; }
+
+*, *::before, *::after { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; background: var(--ground); transition: background 0.7s; }
+body { margin: 0; color: var(--ink); font: 450 18px/1.45 "Instrument", system-ui, sans-serif; overflow-x: clip; -webkit-font-smoothing: antialiased; transition: color 0.4s; }
+h1, p, ul, ol, fieldset, legend { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+fieldset { border: 0; }
+a { color: inherit; text-underline-offset: 0.18em; }
+button, input, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }
+main:focus { outline: none; }
+.hidden-text, .spoken-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.stage { position: fixed; inset: 0; z-index: -1; height: 100lvh; pointer-events: none; }
+.stage canvas { display: block; width: 100%; height: 100%; opacity: 0; transition: opacity 0.5s; }
+.is-minting .stage canvas { opacity: 1; }
+
+header { position: absolute; z-index: 3; inset: 0 0 auto; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; height: var(--bar); padding: 0 var(--gutter); font-size: 16px; font-weight: 600; }
+.brand { display: flex; align-items: center; gap: 11px; font-size: 18px; text-decoration: none; }
+.brand img { border-radius: 8px; }
+.is-dark .brand img { filter: invert(1); }
+.plain { justify-self: end; padding: 10px 0; border: 0; background: none; font-weight: 600; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 0.2em; }
+.plain:hover { text-decoration-color: currentColor; }
+
+/* The strip of test colours that printers have at the edge of a sheet */
+.inks { display: flex; gap: 7px; }
+.inks li { width: 34px; height: 14px; border: 2.5px solid var(--ink); transition: background 0.4s; }
+.inks li.is-done, .inks li[aria-current] { background: var(--ink); }
+.inks li[aria-current] { animation: press 1.4s ease-in-out infinite alternate; }
+@keyframes press { from { opacity: 0.35; } }
+
+.scene { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr); align-items: center; gap: clamp(28px, 5vw, 96px); min-height: 100vh; min-height: 100svh; padding: calc(var(--bar) + 8px) var(--gutter) 40px; }
+.copy { display: grid; gap: clamp(20px, 3.4vh, 36px); justify-items: start; }
+.copy > * { animation: rise 0.6s cubic-bezier(0.2, 0.9, 0.2, 1) both; }
+.copy > :nth-child(2) { animation-delay: 0.07s; }
+.copy > :nth-child(3) { animation-delay: 0.14s; }
+.copy > :nth-child(n + 4) { animation-delay: 0.21s; }
+@keyframes rise { from { opacity: 0; transform: translateY(26px); } }
+
+h1 { max-width: 12em; font-size: clamp(46px, min(6vw, 11.5vh), 124px); font-weight: 700; font-stretch: 75%; line-height: 0.92; letter-spacing: -0.028em; text-wrap: balance; overflow-wrap: anywhere; }
+.lead { max-width: 30em; font-size: clamp(18px, 1.35vw, 24px); }
+.small { font-size: 16px; }
+.problem { padding: 12px 18px; background: var(--ink); color: var(--ground); font-weight: 600; }
+.problem:empty { display: none; }
+
+.slot { position: relative; justify-self: center; width: min(100%, 43vh, 460px); aspect-ratio: 9 / 16; }
+
+.go { min-height: 62px; padding: 0 34px; border: 0; border-radius: 99px; background: var(--ink); color: #fff; font-size: 20px; font-weight: 600; transition: transform 0.15s, opacity 0.2s; }
+.is-dark .go { color: #141416; }
+.go:hover { transform: scale(1.03); }
+.go:active { transform: scale(0.97); }
+.go:disabled { opacity: 0.35; transform: none; cursor: default; }
+a.go { display: inline-grid; place-items: center; text-decoration: none; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; }
+.actions .plain { justify-self: auto; font-size: 17px; }
+
+/* What is the channel about: the answer is as large as a headline */
+.big { width: 100%; padding: 0 0 10px; border: 0; border-bottom: 5px solid var(--ink); border-radius: 0; background: none; font-size: clamp(34px, min(4.6vw, 8vh), 84px); font-weight: 700; font-stretch: 75%; line-height: 1; letter-spacing: -0.025em; outline: none; resize: none; field-sizing: content; overflow: hidden; }
+.big::placeholder { color: rgb(20 20 22 / 0.3); }
+.ask { display: grid; gap: clamp(20px, 3.4vh, 36px); justify-items: start; width: 100%; }
+.chips { display: flex; flex-wrap: wrap; gap: 9px; }
+.chips button { padding: 10px 17px; border: 2.5px solid var(--ink); border-radius: 99px; background: none; font-size: 17px; font-weight: 600; transition: background 0.12s, color 0.12s; }
+.chips button:hover { background: var(--ink); color: var(--ground); }
+
+/* Languages say hello in their own words */
+.greetings { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.1em 0.36em; max-width: 15em; font-size: clamp(32px, min(4.3vw, 7.6vh), 78px); font-weight: 700; font-stretch: 75%; line-height: 1.12; letter-spacing: -0.02em; }
+.greetings label { position: relative; padding: 0 0.14em; cursor: pointer; }
+.greetings span { opacity: 0.34; transition: opacity 0.15s; }
+.greetings label:hover span { opacity: 1; }
+input[type="radio"] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.greetings label:has(:checked) { background: var(--ink); color: var(--ground); }
+.greetings :checked + span { opacity: 1; }
+label:has(:focus-visible) { outline: 3px solid var(--ink); outline-offset: 4px; }
+
+.ask .actions { width: 100%; }
+.tones { display: grid; width: 100%; max-width: 760px; border-bottom: 2.5px solid var(--ink); }
+.tones label { position: relative; display: grid; grid-template-columns: 9.5em minmax(0, 1fr); align-items: baseline; gap: 4px 24px; padding: clamp(12px, 2.1vh, 22px) 16px; border-top: 2.5px solid var(--ink); cursor: pointer; transition: background 0.12s, color 0.12s; }
+.tones b { font-weight: 600; font-size: 18px; }
+.tones span { font-size: clamp(21px, 1.75vw, 30px); font-weight: 700; font-stretch: 75%; line-height: 1.1; letter-spacing: -0.012em; }
+.tones label:hover { background: rgb(20 20 22 / 0.08); }
+.tones label:has(:checked) { background: var(--ink); color: var(--ground); }
+
+/* Three notes to choose from */
+.choose { grid-template-columns: minmax(0, 1fr); align-content: center; justify-items: center; gap: clamp(18px, 3.2vh, 36px); text-align: center; }
+.choose h1 { max-width: none; font-size: clamp(40px, min(4.6vw, 8.6vh), 92px); }
+.choose .copy { justify-items: center; }
+.name { max-width: 100%; padding: 0; border: 0; border-bottom: 4px dashed var(--ink); border-radius: 0; background: none; font-weight: inherit; font-stretch: inherit; line-height: inherit; text-align: center; field-sizing: content; min-width: 3em; outline: none; }
+.name:focus { border-bottom-style: solid; }
+.ideas { display: flex; justify-content: center; gap: clamp(20px, 4vw, 72px); }
+.idea { padding: 0; border: 0; background: none; transition: transform 0.25s cubic-bezier(0.2, 0.9, 0.2, 1); }
+.idea .slot { width: min(24vw, 27vh, 340px); }
+.idea:hover, .idea:focus-visible { transform: translateY(-14px) scale(1.03); }
+.is-minting .idea-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.choose > .plain { justify-self: center; }
+.own { display: flex; width: min(100%, 600px); padding: 7px; border-radius: 99px; background: #fff; box-shadow: 0 0 0 2.5px var(--ink); }
+.own:focus-within { box-shadow: 0 0 0 5px var(--ink); }
+.own input { flex: 1; padding: 0 12px 0 22px; border: 0; background: none; font-size: 19px; font-weight: 500; outline: none; }
+.own input::placeholder { color: #75757c; }
+.own .go { min-height: 52px; padding: 0 26px; font-size: 18px; }
+
+/* What the press does right now */
+.sentences { display: grid; gap: 0.35em; max-width: 26em; font-size: clamp(20px, 1.7vw, 30px); font-weight: 600; font-stretch: 85%; line-height: 1.25; }
+.sentences li { animation: rise 0.5s both; }
+.sentences li:not(.is-pictured) { opacity: 0.45; }
+.sentences li { transition: opacity 0.4s; }
+.waiting { min-height: 1.5em; }
+.count { font-variant-numeric: tabular-nums; }
+
+/* The Short, played by the page */
+.player { position: absolute; inset: 0; overflow: hidden; border: 0; padding: 0; background: #000; container-type: inline-size; opacity: 0; transition: opacity 0.6s; }
+.player.is-on, .is-flat .player { opacity: 1; }
+.player img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; will-change: transform; }
+.player p { position: absolute; left: 12%; right: 12%; top: 64%; transform: translateY(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 0 0.24em; color: #fff; font: 9.6cqw/1.12 "Captions", "Instrument", system-ui, sans-serif; text-transform: uppercase; text-align: center; -webkit-text-stroke: 1.75cqw #000; paint-order: stroke fill; }
+.player p span { transition: color 0.07s, transform 0.12s; }
+.player p .is-said { color: #ffe500; transform: scale(1.08); }
+.player p.is-dense { gap: 0; }
+.player .again { position: absolute; inset: 0; display: grid; place-items: center; width: 100%; border: 0; background: rgb(0 0 0 / 0.25); }
+.player .again::before { content: ""; width: 21cqw; height: 21cqw; border-radius: 50%; background: #fff; transition: transform 0.2s; }
+.player .again::after { content: ""; position: absolute; width: 7cqw; height: 8cqw; margin-left: 1.6cqw; background: #141416; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.player .again:hover::before { transform: scale(1.1); }
+.player video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.premiere .slot { width: min(100%, 45vh, 480px); }
+
+/* Without WebGL, the notes are plain paper */
+.is-flat .slot { background: #fff; box-shadow: 0 24px 50px -20px rgb(0 0 0 / 0.45); }
+.is-flat .scene > .slot::after { content: attr(data-text); position: absolute; left: 12%; right: 12%; bottom: 8%; color: #141416; font-size: clamp(20px, 4.4vh, 46px); font-weight: 700; font-stretch: 75%; line-height: 0.95; overflow-wrap: anywhere; }
+.is-flat .slot > img { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; object-fit: cover; border: 10px solid #fff; }
+.is-flat .player { z-index: 2; }
+.is-flat .slot::before { content: ""; position: absolute; inset: 5%; border: 2.5px solid #141416; }
+.is-flat .idea-text { position: absolute; left: 12%; right: 12%; bottom: 9%; z-index: 1; color: #141416; font-size: clamp(16px, 2.1vh, 24px); font-weight: 700; font-stretch: 75%; line-height: 1; text-align: left; }
+.is-flat .idea { position: relative; }
+
+@media (max-width: 900px), (max-aspect-ratio: 9 / 10) {
+  :root { --bar: 62px; }
+  body { font-size: 17px; }
+  header { padding: 0 20px; }
+  .brand span { display: none; }
+  .inks li { width: 26px; height: 12px; }
+  .scene { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 24px; padding: calc(var(--bar) + 10px) 20px max(24px, env(safe-area-inset-bottom)); }
+  .scene > .slot { order: -1; width: min(52vw, 21vh); }
+  .scene .copy { align-content: end; justify-items: stretch; gap: 20px; }
+  h1 { font-size: clamp(40px, 12.4vw, 84px); }
+  .ask { gap: 20px; justify-items: stretch; }
+  .big { font-size: clamp(32px, 9.4vw, 60px); }
+  .ask .go, .copy > .go, .actions .go { width: 100%; }
+  .chips { flex-wrap: nowrap; margin: 0 -20px; padding: 3px 20px; overflow-x: auto; scrollbar-width: none; }
+  .chips button { flex: none; }
+  .greetings { font-size: clamp(26px, min(8.4vw, 4.4vh), 54px); }
+  .tones label { grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 11px 12px; }
+  .tones b { font-size: 15px; }
+  .tones span { font-size: 20px; }
+  .scene.asks-tone > .slot { width: min(40vw, 15vh); }
+  .choose { grid-template-rows: auto auto auto; align-content: space-evenly; justify-items: stretch; text-align: left; }
+  .choose .copy { justify-items: start; }
+  .name { text-align: left; }
+  .ideas { flex-direction: column; gap: 18px; }
+  .idea, .is-flat .idea { display: grid; grid-template-columns: 74px 1fr; align-items: center; gap: 20px; text-align: left; }
+  .idea .slot { width: 74px; }
+  .idea .idea-text, .is-minting .idea .idea-text { position: static; width: auto; height: auto; clip-path: none; overflow: visible; color: var(--ink); font-size: clamp(23px, 6.6vw, 40px); font-weight: 700; font-stretch: 75%; line-height: 1; letter-spacing: -0.02em; }
+  .premiere .copy { margin: 0 -20px; padding: 18px 20px 0; background: var(--ground); transition: background 0.7s; }
+  .premiere > .slot { width: min(74vw, 27vh, 380px); }
+  .premiere > .slot.is-large { width: min(74vw, 27vh, 400px); }
+  .premiere h1 { font-size: clamp(34px, 9.6vw, 72px); }
+  .premiere .copy { gap: 14px; }
+  .pressing > .slot { width: min(66vw, 29vh); }
+  .actions { justify-content: center; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}

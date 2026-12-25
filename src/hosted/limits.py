@@ -68,6 +68,11 @@ class Limits:
 
     # For all users together
     total_shorts_per_day: int = 40
+    # Without a subscription. Each one needs about seven searches at Pexels, which allows
+    # 200 per hour and 20,000 per month.
+    previews_per_day: int = 3
+    total_previews_per_day: int = 40
+    total_previews_per_hour: int = 12
     total_waiting: int = 20
     total_gigabytes: int = 20
     # Nothing new is made if the disk of the server has less than this

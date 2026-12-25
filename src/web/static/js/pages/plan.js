@@ -55,6 +55,11 @@ export async function renderPlan(root, { parameter }) {
     await loadSession();
   }
   if (parameter === "paid" && usage.plan.is_active) {
+    // They have seen a preview, and paid to get the video of it
+    if (state.hosted.is_included && (await api("/api/start").catch(() => null))?.preview?.is_ready) {
+      location.href = "/start#print";
+      return;
+    }
     toast("Thank you. The press is yours.");
     location.hash = "#/new";
     return;

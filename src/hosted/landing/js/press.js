@@ -24,7 +24,7 @@ const clamp = (value, low = 0, high = 1) => Math.min(high, Math.max(low, value))
 const mix = (from, to, amount) => from + (to - from) * amount;
 const smooth = (value) => { const t = clamp(value); return t * t * (3 - 2 * t); };
 
-function gear(radius, teeth, depth) {
+export function gear(radius, teeth, depth) {
   const shape = new THREE.Shape();
   const tooth = Math.PI * 2 / teeth;
   for (let i = 0; i < teeth; i++) {
@@ -47,7 +47,7 @@ function gear(radius, teeth, depth) {
 }
 
 /** Soft boxes in a dark studio, which is what makes metal look like metal. */
-function createStudio(renderer) {
+export function createStudio(renderer) {
   const studio = new THREE.Scene();
   const box = (color, strength, size, position) => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(strength) }));
@@ -66,6 +66,157 @@ function createStudio(renderer) {
   const texture = generator.fromScene(studio, 0.012).texture;
   generator.dispose();
   return texture;
+}
+
+/** Paper on both sides. "web" is the sheet, "card" one note, "rain" many of them. */
+export function createPaper(uniforms, kind, own = {}, ink = INK) {
+  const material = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.8 });
+  material.defines = { [`IS_${kind.toUpperCase()}`]: 1, LANES };
+  material.customProgramCacheKey = () => `paper-${kind}`;
+  material.userData.own = own;
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms, own);
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>
+        varying vec3 vPlace;
+        uniform float uTime;
+        #ifdef IS_WEB
+        attribute vec2 place;
+        #endif
+        #ifdef IS_CARD
+        uniform float uCurl, uLane, uRow;
+        #endif
+        #ifdef IS_RAIN
+        attribute vec4 seed;
+        uniform float uFall, uAmount, uClear;
+        mat3 turnAround(vec3 axis, float angle) {
+          float s = sin(angle), c = cos(angle), o = 1.0 - c;
+          return mat3(o*axis.x*axis.x+c, o*axis.x*axis.y+axis.z*s, o*axis.z*axis.x-axis.y*s,
+            o*axis.x*axis.y-axis.z*s, o*axis.y*axis.y+c, o*axis.y*axis.z+axis.x*s,
+            o*axis.z*axis.x+axis.y*s, o*axis.y*axis.z-axis.x*s, o*axis.z*axis.z+c);
+        }
+        #endif
+        vec3 bend(vec3 p, float amount) {
+          p.z += amount * (p.y * p.y * 0.5 - 0.35) + amount * 0.35 * sin(p.x * 2.4 + p.y * 1.5);
+          return p;
+        }`)
+      .replace("#include <beginnormal_vertex>", `#include <beginnormal_vertex>
+        #ifdef IS_CARD
+        objectNormal = normalize(vec3(-uCurl * 0.84 * cos(position.x * 2.4 + position.y * 1.5), -uCurl * (position.y + 0.52 * cos(position.x * 2.4 + position.y * 1.5)), 1.0));
+        #endif
+        #ifdef IS_RAIN
+        float curl = 0.35 * sin(uTime * (1.1 + seed.x) + seed.w);
+        vec3 axis = normalize(vec3(seed.x - 0.3, seed.y - 0.5, seed.z - 0.5) + 0.001);
+        mat3 tumble = turnAround(axis, uTime * (0.35 + seed.y * 0.6) + seed.w * 2.4);
+        objectNormal = tumble * normalize(vec3(0.0, -curl * position.y, 1.0));
+        #endif`)
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+        #ifdef IS_WEB
+        vPlace = vec3(place, 0.0);
+        #endif
+        #ifdef IS_CARD
+        transformed = bend(transformed, uCurl);
+        vPlace = vec3(position.x + 0.5, 0.5 - position.y / 1.7777778, uLane + uRow * 10.0);
+        #endif
+        #ifdef IS_RAIN
+        transformed = tumble * bend(transformed * mix(0.5, 0.8, seed.z), curl);
+        float drop = fract(seed.x + uFall * (0.6 + 0.5 * seed.y));
+        // They fall to the left and right of what there is to read
+        float far = 1.0 + seed.z * 9.0;
+        float aside = mix(uClear, uClear + 0.42, fract(seed.y * 7.13)) * (seed.y < 0.5 ? -1.0 : 1.0);
+        transformed += vec3(aside * (far + 8.4) + 0.5 * sin(uTime * 0.7 + seed.w), (0.5 - drop) * (far + 9.0) * 0.95, -far);
+        transformed *= step(seed.w, uAmount);
+        vPlace = vec3(position.x + 0.5, 0.5 - position.y / 1.7777778, mod(seed.w, 3.0) + mod(floor(seed.w / 3.0), 5.0) * 10.0);
+        #endif`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>
+        varying vec3 vPlace;
+        uniform float uFeed;
+        uniform float uContacts[${STATIONS}];
+        ${ink}
+        Note note;`)
+      .replace("#include <color_fragment>", `#include <color_fragment>
+        #ifdef IS_WEB
+          stepX = dFdx(vPlace.xy) / vec2(1.0, NOTE_HEIGHT); stepY = dFdy(vPlace.xy) / vec2(1.0, NOTE_HEIGHT);
+          float x = clamp(vPlace.x, 0.0, float(LANES) - 0.0001);
+          float lane = floor(x);
+          float at = (vPlace.y - uFeed) / NOTE_HEIGHT;
+          vec2 uv = vec2(x - lane, fract(at));
+          // Texture coordinates jump between two notes, so the scene is chosen per note
+          float row = floor(at) + 5000.0 + lane * 2.0;
+          #define REACHED(i) smoothstep(uContacts[i] - 0.03, uContacts[i] + 0.03, vPlace.y)
+          note = drawNote(uv, lane, row, REACHED(0), vec4(REACHED(1), REACHED(2), REACHED(3), REACHED(4)), REACHED(5));
+        #else
+          stepX = dFdx(vPlace.xy); stepY = dFdy(vPlace.xy);
+          float lane = mod(vPlace.z, 10.0);
+          lane = floor(lane + 0.5);
+          note = drawNote(vPlace.xy, lane, floor(vPlace.z / 10.0 + 0.01), 1.0, vec4(1.0), 1.0);
+        #endif
+        if (!gl_FrontFacing) {
+          #ifdef IS_WEB
+          vec2 back = vPlace.xy; float seen = 1.0;
+          back.y -= uFeed;
+          #else
+          vec2 back = vec2(vPlace.x, vPlace.y * NOTE_HEIGHT) + lane; float seen = 1.0;
+          #endif
+          #ifdef IS_WEB
+          float ink = 0.0;
+          #else
+          float ink = weave(back.y * 40.0 + 3.0 * sin(back.x * 9.0), 0.28);
+          #endif
+          note.color = mix(vec3(0.88), mix(inkA(lane), vec3(0.88), 0.25), ink);
+          note.metal = 0.0; note.rough = 0.85; note.foil = 0.0;
+        }
+        diffuseColor.rgb = note.color;`)
+      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = note.rough;")
+      .replace("#include <metalnessmap_fragment>", "float metalnessFactor = note.metal;")
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+        if (note.foil > 0.0) {
+          vec3 eye = normalize(vViewPosition);
+          float turn = dot(eye, normalize(vec3(0.35, 0.9, 0.1))) * 2.6 + dot(normal, vec3(0.6, 1.0, 0.2)) * 1.5;
+          float cellTurn = note.foil > 0.8 ? 0.45 : 0.0;
+          vec3 rainbow = spectrum(turn + vPlace.y * 0.9 + cellTurn);
+          diffuseColor.rgb = mix(vec3(0.92), rainbow, 0.55);
+          totalEmissiveRadiance += (rainbow * 0.5 + 0.12) * note.foil * 0.62;
+        }`);
+  };
+  return material;
+}
+
+/** A printing plate: steel with the lines engraved into it, and ink in the lines. */
+export function createPlate(uniforms, station) {
+  const colors = [0x0072ee, 0x141519, 0x7a1fd0, 0xff3d2e, 0xffc400, 0x00a48c];
+  const material = new THREE.MeshStandardMaterial({ color: 0xe6e8eb, metalness: 1, roughness: 0.16 });
+  material.customProgramCacheKey = () => "plate";
+  const own = { uInk: { value: new THREE.Color(colors[station]) }, uKind: { value: station } };
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms, own);
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vAt;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvAt = position;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>
+        varying vec3 vAt; uniform vec3 uInk, uGround; uniform float uKind;
+        ${INK}
+        float engraved;`)
+      .replace("#include <color_fragment>", `#include <color_fragment>
+        {
+          float around = atan(vAt.y, vAt.z) / (2.0 * PI);
+          vec2 p = vec2(fract(vAt.x + 0.5) - 0.5, (fract(around * 3.0) - 0.5) * 1.5);
+          float radius = length(p), angle = atan(p.y, p.x);
+          float side = step(abs(vAt.x), 1.56);
+          float pixel = 0.6 * (length(dFdx(vAt)) + length(dFdy(vAt)));
+          engraved = band(radius, angle, 0.36, 0.09, 12.0 + uKind, 8.0, 0.0, 0.34, pixel);
+          engraved = max(engraved, band(radius, angle, 0.17, 0.12, 5.0 + uKind, 12.0, 0.0, 0.36, pixel));
+          engraved = max(engraved, draw(around * 90.0 + 1.6 * sin(vAt.x * 9.0), 0.22, pixel * 23.0) * smoothstep(0.44, 0.47, radius));
+          engraved *= side;
+          diffuseColor.rgb = mix(diffuseColor.rgb, uInk, engraved);
+        }`)
+      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = mix(roughness, 0.34, engraved);")
+      .replace("#include <metalnessmap_fragment>", "float metalnessFactor = mix(metalness, 0.25, engraved);")
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\n${GLOW.replace("GLOSS", "(1.0 - engraved * 0.8)")}`);
+  };
+  return material;
 }
 
 export class Press {
@@ -170,7 +321,7 @@ export class Press {
     paper.setAttribute("normal", new THREE.Float32BufferAttribute(normal, 3));
     paper.setAttribute("place", new THREE.Float32BufferAttribute(place, 2));
     paper.setIndex(index);
-    const web = new THREE.Mesh(paper, this.createPaper("web"));
+    const web = new THREE.Mesh(paper, createPaper(this.uniforms, "web"));
     web.castShadow = web.receiveShadow = true;
     web.frustumCulled = false;
     this.web = web;
@@ -214,7 +365,7 @@ export class Press {
         continue;
       }
       if (kind === "print") {
-        add(rod(radius - 0.006, width + 0.18, 128), this.createPlate(station), 0, 0, 0, group);
+        add(rod(radius - 0.006, width + 0.18, 128), createPlate(this.uniforms, station), 0, 0, 0, group);
         add(rod(radius + 0.03, 0.07, 96), steel, -width / 2 - 0.13, 0, 0, group);
         add(rod(radius + 0.03, 0.07, 96), steel, width / 2 + 0.13, 0, 0, group);
         add(bigGear, brass, -width / 2 - 0.42, 0, 0, group);
@@ -249,7 +400,7 @@ export class Press {
     // The three notes that become videos
     this.cards = SHORTS.map((_, lane) => {
       const uniforms = { uCurl: { value: 0 }, uLane: { value: lane }, uRow: { value: 0 } };
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, NOTE_HEIGHT, 12, 28), this.createPaper("card", uniforms));
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, NOTE_HEIGHT, 12, 28), createPaper(this.uniforms, "card", uniforms));
       mesh.castShadow = true;
       mesh.visible = false;
       mesh.frustumCulled = false;
@@ -264,161 +415,10 @@ export class Press {
     const seeds = new Float32Array(count * 4);
     for (let i = 0; i < count; i++) seeds.set([(i * 0.754877) % 1, (i * 0.569840) % 1, (i * 0.438579) % 1, i], i * 4);
     note.setAttribute("seed", new THREE.InstancedBufferAttribute(seeds, 4));
-    this.rain = new THREE.InstancedMesh(note, this.createPaper("rain", { uFall: { value: 0 }, uAmount: { value: 0 }, uClear: { value: 0.3 } }), count);
+    this.rain = new THREE.InstancedMesh(note, createPaper(this.uniforms, "rain", { uFall: { value: 0 }, uAmount: { value: 0 }, uClear: { value: 0.3 } }), count);
     this.rain.frustumCulled = false;
     this.rain.visible = false;
     scene.add(this.rain);
-  }
-
-  /** Paper on both sides. "web" is the sheet, "card" one note, "rain" many of them. */
-  createPaper(kind, own = {}) {
-    const material = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.8 });
-    material.defines = { [`IS_${kind.toUpperCase()}`]: 1, LANES };
-    material.customProgramCacheKey = () => `paper-${kind}`;
-    material.userData.own = own;
-    material.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, this.uniforms, own);
-      shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", `#include <common>
-          varying vec3 vPlace;
-          uniform float uTime;
-          #ifdef IS_WEB
-          attribute vec2 place;
-          #endif
-          #ifdef IS_CARD
-          uniform float uCurl, uLane, uRow;
-          #endif
-          #ifdef IS_RAIN
-          attribute vec4 seed;
-          uniform float uFall, uAmount, uClear;
-          mat3 turnAround(vec3 axis, float angle) {
-            float s = sin(angle), c = cos(angle), o = 1.0 - c;
-            return mat3(o*axis.x*axis.x+c, o*axis.x*axis.y+axis.z*s, o*axis.z*axis.x-axis.y*s,
-              o*axis.x*axis.y-axis.z*s, o*axis.y*axis.y+c, o*axis.y*axis.z+axis.x*s,
-              o*axis.z*axis.x+axis.y*s, o*axis.y*axis.z-axis.x*s, o*axis.z*axis.z+c);
-          }
-          #endif
-          vec3 bend(vec3 p, float amount) {
-            p.z += amount * (p.y * p.y * 0.5 - 0.35) + amount * 0.35 * sin(p.x * 2.4 + p.y * 1.5);
-            return p;
-          }`)
-        .replace("#include <beginnormal_vertex>", `#include <beginnormal_vertex>
-          #ifdef IS_CARD
-          objectNormal = normalize(vec3(-uCurl * 0.84 * cos(position.x * 2.4 + position.y * 1.5), -uCurl * (position.y + 0.52 * cos(position.x * 2.4 + position.y * 1.5)), 1.0));
-          #endif
-          #ifdef IS_RAIN
-          float curl = 0.35 * sin(uTime * (1.1 + seed.x) + seed.w);
-          vec3 axis = normalize(vec3(seed.x - 0.3, seed.y - 0.5, seed.z - 0.5) + 0.001);
-          mat3 tumble = turnAround(axis, uTime * (0.35 + seed.y * 0.6) + seed.w * 2.4);
-          objectNormal = tumble * normalize(vec3(0.0, -curl * position.y, 1.0));
-          #endif`)
-        .replace("#include <begin_vertex>", `#include <begin_vertex>
-          #ifdef IS_WEB
-          vPlace = vec3(place, 0.0);
-          #endif
-          #ifdef IS_CARD
-          transformed = bend(transformed, uCurl);
-          vPlace = vec3(position.x + 0.5, 0.5 - position.y / 1.7777778, uLane + uRow * 10.0);
-          #endif
-          #ifdef IS_RAIN
-          transformed = tumble * bend(transformed * mix(0.5, 0.8, seed.z), curl);
-          float drop = fract(seed.x + uFall * (0.6 + 0.5 * seed.y));
-          // They fall to the left and right of what there is to read
-          float far = 1.0 + seed.z * 9.0;
-          float aside = mix(uClear, uClear + 0.42, fract(seed.y * 7.13)) * (seed.y < 0.5 ? -1.0 : 1.0);
-          transformed += vec3(aside * (far + 8.4) + 0.5 * sin(uTime * 0.7 + seed.w), (0.5 - drop) * (far + 9.0) * 0.95, -far);
-          transformed *= step(seed.w, uAmount);
-          vPlace = vec3(position.x + 0.5, 0.5 - position.y / 1.7777778, mod(seed.w, 3.0) + mod(floor(seed.w / 3.0), 5.0) * 10.0);
-          #endif`);
-      shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", `#include <common>
-          varying vec3 vPlace;
-          uniform float uFeed;
-          uniform float uContacts[${STATIONS}];
-          ${INK}
-          Note note;`)
-        .replace("#include <color_fragment>", `#include <color_fragment>
-          #ifdef IS_WEB
-            stepX = dFdx(vPlace.xy) / vec2(1.0, NOTE_HEIGHT); stepY = dFdy(vPlace.xy) / vec2(1.0, NOTE_HEIGHT);
-            float x = clamp(vPlace.x, 0.0, float(LANES) - 0.0001);
-            float lane = floor(x);
-            float at = (vPlace.y - uFeed) / NOTE_HEIGHT;
-            vec2 uv = vec2(x - lane, fract(at));
-            // Texture coordinates jump between two notes, so the scene is chosen per note
-            float row = floor(at) + 5000.0 + lane * 2.0;
-            #define REACHED(i) smoothstep(uContacts[i] - 0.03, uContacts[i] + 0.03, vPlace.y)
-            note = drawNote(uv, lane, row, REACHED(0), vec4(REACHED(1), REACHED(2), REACHED(3), REACHED(4)), REACHED(5));
-          #else
-            stepX = dFdx(vPlace.xy); stepY = dFdy(vPlace.xy);
-            float lane = mod(vPlace.z, 10.0);
-            lane = floor(lane + 0.5);
-            note = drawNote(vPlace.xy, lane, floor(vPlace.z / 10.0 + 0.01), 1.0, vec4(1.0), 1.0);
-          #endif
-          if (!gl_FrontFacing) {
-            #ifdef IS_WEB
-            vec2 back = vPlace.xy; float seen = 1.0;
-            back.y -= uFeed;
-            #else
-            vec2 back = vec2(vPlace.x, vPlace.y * NOTE_HEIGHT) + lane; float seen = 1.0;
-            #endif
-            #ifdef IS_WEB
-            float ink = 0.0;
-            #else
-            float ink = weave(back.y * 40.0 + 3.0 * sin(back.x * 9.0), 0.28);
-            #endif
-            note.color = mix(vec3(0.88), mix(inkA(lane), vec3(0.88), 0.25), ink);
-            note.metal = 0.0; note.rough = 0.85; note.foil = 0.0;
-          }
-          diffuseColor.rgb = note.color;`)
-        .replace("#include <roughnessmap_fragment>", "float roughnessFactor = note.rough;")
-        .replace("#include <metalnessmap_fragment>", "float metalnessFactor = note.metal;")
-        .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
-          if (note.foil > 0.0) {
-            vec3 eye = normalize(vViewPosition);
-            float turn = dot(eye, normalize(vec3(0.35, 0.9, 0.1))) * 2.6 + dot(normal, vec3(0.6, 1.0, 0.2)) * 1.5;
-            float cellTurn = note.foil > 0.8 ? 0.45 : 0.0;
-            vec3 rainbow = spectrum(turn + vPlace.y * 0.9 + cellTurn);
-            diffuseColor.rgb = mix(vec3(0.92), rainbow, 0.55);
-            totalEmissiveRadiance += (rainbow * 0.5 + 0.12) * note.foil * 0.62;
-          }`);
-    };
-    return material;
-  }
-
-  /** A printing plate: steel with the lines engraved into it, and ink in the lines. */
-  createPlate(station) {
-    const colors = [0x0072ee, 0x141519, 0x7a1fd0, 0xff3d2e, 0xffc400, 0x00a48c];
-    const material = new THREE.MeshStandardMaterial({ color: 0xe6e8eb, metalness: 1, roughness: 0.16 });
-    material.customProgramCacheKey = () => "plate";
-    const own = { uInk: { value: new THREE.Color(colors[station]) }, uKind: { value: station } };
-    material.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, this.uniforms, own);
-      shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nvarying vec3 vAt;")
-        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvAt = position;");
-      shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", `#include <common>
-          varying vec3 vAt; uniform vec3 uInk, uGround; uniform float uKind;
-          ${INK}
-          float engraved;`)
-        .replace("#include <color_fragment>", `#include <color_fragment>
-          {
-            float around = atan(vAt.y, vAt.z) / (2.0 * PI);
-            vec2 p = vec2(fract(vAt.x + 0.5) - 0.5, (fract(around * 3.0) - 0.5) * 1.5);
-            float radius = length(p), angle = atan(p.y, p.x);
-            float side = step(abs(vAt.x), 1.56);
-            float pixel = 0.6 * (length(dFdx(vAt)) + length(dFdy(vAt)));
-            engraved = band(radius, angle, 0.36, 0.09, 12.0 + uKind, 8.0, 0.0, 0.34, pixel);
-            engraved = max(engraved, band(radius, angle, 0.17, 0.12, 5.0 + uKind, 12.0, 0.0, 0.36, pixel));
-            engraved = max(engraved, draw(around * 90.0 + 1.6 * sin(vAt.x * 9.0), 0.22, pixel * 23.0) * smoothstep(0.44, 0.47, radius));
-            engraved *= side;
-            diffuseColor.rgb = mix(diffuseColor.rgb, uInk, engraved);
-          }`)
-        .replace("#include <roughnessmap_fragment>", "float roughnessFactor = mix(roughness, 0.34, engraved);")
-        .replace("#include <metalnessmap_fragment>", "float metalnessFactor = mix(metalness, 0.25, engraved);")
-        .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\n${GLOW.replace("GLOSS", "(1.0 - engraved * 0.8)")}`);
-    };
-    return material;
   }
 
   createRollEnd() {

@@ -5,7 +5,9 @@ import threading
 import pytest
 import uvicorn
 
-from test_hosted import PASSWORD, Inbox, finish  # noqa: F401
+from selenium.webdriver.common.keys import Keys
+
+from test_hosted import PASSWORD, Inbox, finish, included, press  # noqa: F401
 from test_hosted_billing import shop  # noqa: F401
 from test_web_browser import Page, firefox  # noqa: F401
 from test_web_support import write_thumbnail
@@ -13,6 +15,8 @@ from test_web_support import write_thumbnail
 import drafts
 import web.server
 
+from cache import get_accounts
+from config import use_data_dir
 from hosted.billing import StripeSettings
 from hosted.limits import Limits
 from hosted.server import HostedApp
@@ -108,9 +112,7 @@ def test_from_signing_up_to_leaving(site):
     assert not os.path.exists(folder)
 
 
-def test_nothing_asks_for_keys_if_the_operator_pays(monkeypatch, request):
-    monkeypatch.setenv("MPV2_OPENROUTER_API_KEY", "sk-or-of-the-operator")
-    monkeypatch.setenv("MPV2_PEXELS_API_KEY", "pexels-of-the-operator")
+def test_nothing_asks_for_keys_if_the_operator_pays(included, press, request):  # noqa: F811
     site = request.getfixturevalue("site")
     site.open("signup")
     assert "are included" in site.wait_for("main", "Free, up to 3 Shorts per day.").text
@@ -120,10 +122,13 @@ def test_nothing_asks_for_keys_if_the_operator_pays(monkeypatch, request):
     site.firefox.get(next(word for word in site.inbox.mails[-1][2].split() if word.startswith(site.url)))
     site.field("Password").send_keys(PASSWORD)
     site.click("Save and continue")
+
+    # The first steps come by themselves
+    site.wait_for("h1", "What is your channel about?")
+    site.click("Skip", "button")
     site.wait_for("h1", "Make your first Short")
     texts = [site.find("main")[0].text]
-    assert "Describe your channel" in texts[0]
-    site.click("Add a channel", "a")
+    site.open("accounts")
     site.wait_for("h2", "No channels yet")
     texts.append(site.find("main")[0].text)
     site.open("settings")
@@ -137,6 +142,38 @@ def test_nothing_asks_for_keys_if_the_operator_pays(monkeypatch, request):
     texts.append(site.find("main")[0].text)
     for text in texts:
         assert not [word for word in (" key", "Groq", "publish", "Publish") if word in text], text
+
+    # From the first question to the finished video
+    site.open("home")
+    site.click("Start the press", "a")
+    site.wait_for("h1", "What is your channel about?")
+    site.wait_for("textarea.big").send_keys("Cats", Keys.ENTER)
+    site.wait_for("h1", "Which language does it speak?")
+    site.click("Hallo", ".greetings label")
+    site.click("Speak German", "button")
+    site.wait_for("h1", "How should it sound?")
+    site.click("Dry wit", ".tones label")
+    site.click("Next", "button")
+    site.wait_for("h1", "print first?")
+    assert site.wait_for("input.name").get_attribute("value") == "Purr Review"
+    site.wait_for(".idea")
+    site.wait_for(".own input").send_keys("Why cats sleep", Keys.ENTER)
+    site.wait_for("h1", "Why cats sleep")
+    assert press.tasks[0]["language"] == "German"
+    folder = site.app.workspaces.server.get_folder(site.app.store.find_user("ann@example.com")["id"])
+    with use_data_dir(folder):
+        (channel,) = get_accounts("youtube")
+    assert (channel["nickname"], channel["language"]) == ("Purr Review", "German") and "Deadpan" in channel["persona"]
+    assert press.tasks[1]["topic"] == "Why cats sleep"
+
+    # It is still there after a reload, and becomes the Short
+    site.firefox.refresh()
+    site.wait_for("h1", "Why cats sleep")
+    site.click("Print the video", "button")
+    site.wait_for("a", "Download the video")
+    site.click("Open it in the app", "a")
+    site.wait_for("h2", "Ready to download")
+    assert not site.firefox.execute_script("return window.violations || []")
 
 
 def test_logging_in_with_a_wrong_password(site):

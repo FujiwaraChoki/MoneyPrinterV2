@@ -26,6 +26,7 @@ from config import (
     get_youtube_visibility,
 )
 from drafts import list_drafts
+from previews import find_file
 from image_provider import ImageError, check_image_provider, generate_image, get_image_credit
 from llm_provider import generate_text
 from status import error, info, success, warning
@@ -36,6 +37,7 @@ from storyboard import (
     VideoGenerationError,
     clean_script,
     join_narrations,
+    split_words,
     text_length,
     time_scenes,
 )
@@ -45,6 +47,8 @@ from youtube_studio import UploadError, YouTubeStudio
 
 # Images that are requested at the same time
 IMAGE_WORKERS = 3
+# Without a voice, for reading along
+SECONDS_PER_WORD = 0.42
 IMAGE_MAX_FAILURES_IN_A_ROW = 3
 
 # Whisper and the voices use different codes for a few languages
@@ -122,6 +126,8 @@ class YouTube:
         self.scenes: List[StoryScene] = []
         # Start, end and text of every spoken word
         self.words: List[tuple[float, float, str]] = []
+        # Whom to credit for the images
+        self.credits: List[str] = []
         self.tts_path: str | None = None
         self.video_path: str | None = None
         self._spoken_words: List[tuple[float, float, str]] = []
@@ -441,6 +447,8 @@ class YouTube:
             for scene, path in zip(self.scenes, paths, strict=True):
                 scene.image_path = path
 
+        credits = [get_image_credit(path) for path in dict.fromkeys(self.images)]
+        self.credits = list(dict.fromkeys(filter(None, credits)))
         self._add_image_credits()
 
         return self.images
@@ -454,8 +462,7 @@ class YouTube:
             None
         """
         description = self.metadata.get("description")
-        credits = [get_image_credit(path) for path in dict.fromkeys(self.images)]
-        for credit in dict.fromkeys(filter(None, credits)):
+        for credit in self.credits:
             extended = f"{description}\n{credit}"
             if description and text_length(extended) <= MAX_DESCRIPTION_LENGTH:
                 description = extended
@@ -697,7 +704,95 @@ class YouTube:
         if problem:
             raise VideoGenerationError(f"Speech cannot be generated. {problem}")
 
-    def generate_video(self, tts_instance: TTS, topic: str | None = None) -> str:
+    def generate_preview(self, tts_instance: TTS, topic: str, on_change: Callable[[], None]) -> None:
+        """
+        Makes everything a video consists of, but not the video. See previews.py.
+
+        Args:
+            tts_instance (TTS): Instance of TTS Class.
+            topic (str): The topic
+            on_change (Callable[[], None]): Called whenever there is more to show
+
+        Returns:
+            None
+
+        Raises:
+            VideoGenerationError: If there is no script or not a single image
+        """
+        self._reset()
+        self._check_providers()
+        self.set_topic(topic)
+
+        self._report("script", 0.0, "Generating the script")
+        self.generate_script()
+        self.generate_prompts()
+        on_change()
+
+        report = self._on_progress
+
+        def report_image(*progress) -> None:
+            on_change()
+            if report is not None:
+                report(*progress)
+
+        self._on_progress = report_image
+        try:
+            self._report("images", 0.0, "Generating the images")
+            self.generate_images()
+        finally:
+            self._on_progress = report
+
+        self._report("voice", 0.0, "Generating the voiceover")
+        try:
+            self.generate_script_to_speech(tts_instance)
+            self.generate_captions()
+        except Exception as e:
+            # Without a voice, the preview can still be read
+            warning(f"The preview has no voice: {e}")
+            self.tts_path = None
+            words = sum(len(split_words(scene.narration)) for scene in self.scenes)
+            self.words = time_scenes(self.scenes, [], words * SECONDS_PER_WORD)
+
+    def _use_preview(self, preview: dict) -> None:
+        """
+        Takes over the script and the images of a preview.
+
+        Args:
+            preview (dict): The preview, see previews.py
+
+        Returns:
+            None
+        """
+        self.set_topic(preview["topic"])
+        self.script = preview["script"]
+        self.credits = preview["credits"]
+        self.scenes = [
+            StoryScene(scene["narration"], scene["image_prompt"], find_file(scene["image"]))
+            for scene in preview["scenes"]
+        ]
+
+    def _use_preview_voice(self, preview: dict, tts_instance: TTS) -> str:
+        """
+        Takes over the voice of a preview, or generates one if it has none.
+
+        Args:
+            preview (dict): The preview
+            tts_instance (TTS): Instance of TTS Class.
+
+        Returns:
+            path (str): Path to the audio (WAV Format)
+        """
+        voice = find_file(preview["voice"])
+        if not voice:
+            return self.generate_script_to_speech(tts_instance)
+
+        self.tts_path = self._temp_path("wav")
+        samples, rate = sf.read(voice, dtype="float32")
+        sf.write(self.tts_path, samples, rate, format="WAV")
+        self._spoken_words = [(float(start), float(end), str(text)) for start, end, text in preview["words"]]
+        return self.tts_path
+
+    def generate_video(self, tts_instance: TTS, topic: str | None = None, preview: dict | None = None) -> str:
         """
         Generates a YouTube Short based on the provided niche and language. Afterwards,
         subject, script, scenes, metadata and video_path describe the video.
@@ -707,6 +802,8 @@ class YouTube:
             topic (str | None): Optional user-provided topic. When given, the
                 LLM topic generation step is skipped and this topic is used
                 as the subject of the video instead.
+            preview (dict | None): The video is made of this preview if there is one,
+                see previews.py
 
         Returns:
             path (str): The path to the generated MP4 File.
@@ -733,7 +830,14 @@ class YouTube:
         ]
 
         # Use the custom topic if one was supplied, otherwise generate one
-        if topic is not None and topic.strip():
+        if preview is not None:
+            self._use_preview(preview)
+            steps[0:5] = [
+                ("script", 0.0, "Generating the title and description", self.generate_metadata),
+                ("images", 0.0, "Adding the credits", self._add_image_credits),
+                ("voice", 0.0, "Preparing the voiceover", lambda: self._use_preview_voice(preview, tts_instance)),
+            ]
+        elif topic is not None and topic.strip():
             self.set_topic(topic)
 
             if get_verbose():

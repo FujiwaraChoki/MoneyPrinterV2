@@ -5,8 +5,10 @@ scheduled jobs and the dashboard all use these functions, so that they behave th
 
 from contextlib import suppress
 from typing import Callable, Dict, Optional
+from uuid import uuid4
 
 import drafts
+import previews
 import schedules
 
 from accounts import check_firefox_access
@@ -183,8 +185,48 @@ def create_short(
             # Music is optional, this never fails because of the download
             fetch_songs()
             youtube = _create_youtube(account, on_progress)
-            youtube.generate_video(_get_tts(account["language"]), topic=topic)
-            return drafts.create_draft(youtube)
+            preview = previews.find_preview(account_id, topic)
+            youtube.generate_video(_get_tts(account["language"]), topic=topic, preview=preview)
+            draft = drafts.create_draft(youtube)
+            if preview:
+                # The same topic again is another video
+                previews.delete_preview()
+            return draft
+        except Exception as e:
+            raise PipelineError(_describe(e)) from e
+        finally:
+            rem_temp_files()
+
+
+def create_preview(account_id: str, topic: str, on_progress: Optional[ProgressCallback] = None) -> dict:
+    """
+    Makes the script, the images and the voice of a Short. create_short() with the same
+    topic makes a video of them later.
+
+    Args:
+        account_id (str): The UUID of a YouTube account
+        topic (str): The topic
+        on_progress (Callable | None): Gets the stage, its fraction (0 to 1) and a message.
+            What is finished by then is in the preview already.
+
+    Returns:
+        preview (dict): See previews.py
+
+    Raises:
+        PipelineError: If there is no preview
+    """
+    account = _load_account("youtube", account_id)
+
+    with exclusive_work(_waiter("script", on_progress)):
+        rem_temp_files()
+        try:
+            youtube = _create_youtube(account, on_progress)
+            preview_id = uuid4().hex[:8]
+            youtube.generate_preview(
+                _get_tts(account["language"]), topic, lambda: previews.save_preview(youtube, preview_id)
+            )
+            previews.save_preview(youtube, preview_id, is_ready=True)
+            return previews.load_preview()
         except Exception as e:
             raise PipelineError(_describe(e)) from e
         finally:

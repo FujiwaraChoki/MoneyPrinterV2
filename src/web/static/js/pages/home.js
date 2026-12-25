@@ -4,7 +4,7 @@ import { activeJobs, api, onFinished, onJobs, state } from "../api.js";
 import { chatgptPanel, loadChatGPT } from "../chatgpt.js";
 import { fill, h, icon, link, update } from "../dom.js";
 import { PLATFORMS, plural, until, when } from "../format.js";
-import { firstKeys, priceText } from "../hosted.js";
+import { firstKeys, priceText, wantsStart } from "../hosted.js";
 import { cancelButton, describeJob, jobKind, jobProgress } from "../jobs.js";
 
 const FILTERS = [
@@ -59,10 +59,17 @@ function firstSteps(accounts, chatgpt, settings, signal, onChange) {
     h("div", {}, h("h3", {}, title), h("p", {}, text), !isDone && action));
 
   const { price, usage } = state.hosted || {};
+  if (state.hosted?.is_included) {
+    return h("section", { class: "first-steps" },
+      h("h1", {}, "Make your first Short"),
+      h("p", { class: "lead" }, "Say what your channel is about and pick a topic. A preview with the real script, pictures and voice plays a minute later."),
+      h("div", { class: "actions" }, h("a", { class: "button button-primary", href: "/start" }, h("span", {}, "Start the press")),
+        hasAccount && link("New Short", "#/new", "quiet")));
+  }
   return h("section", { class: "first-steps" },
     h("h1", {}, "Make your first Short"),
     h("p", { class: "lead" }, `MoneyPrinter writes, illustrates and narrates vertical videos. ${state.hosted ? "You download them when they are finished." : "Nothing goes online before you have watched it."}`),
-    h("ol", {}, state.hosted ? !state.hosted.is_included && firstServices(step, firstKeys(settings)) : [
+    h("ol", {}, state.hosted ? firstServices(step, firstKeys(settings)) : [
       step(chatgpt.is_used, "Choose who writes", chatgpt.is_used
         ? "Your ChatGPT plan writes the texts."
         : "Use your ChatGPT plan, or a free model on this computer.",
@@ -130,6 +137,11 @@ export async function renderHome(root, { signal, setTitle }) {
   let [[drafts, schedules, accounts, status], chatgpt, settings] = await Promise.all([
     load(), loadChatGPT(), state.hosted && api("/api/settings"),
   ]);
+
+  if (state.hosted?.is_included && accounts.length === 0 && drafts.length === 0 && wantsStart()) {
+    location.replace("/start");
+    return;
+  }
 
   const list = h("div");
   const activity = h("div", { class: "activity", role: "region", "aria-label": "Activity" });

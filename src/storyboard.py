@@ -36,6 +36,9 @@ MAX_SENTENCE_WORDS = 26
 MAX_SENTENCE_LENGTH = 200
 
 TOPIC_IDEAS = 6
+# For somebody who starts, see StoryWriter.write_start()
+MAX_START_TOPIC_LENGTH = 90
+MAX_NAME_LENGTH = 40
 MAX_RECENT_TITLES = 30
 
 # Chinese and Japanese, which are written without spaces
@@ -125,6 +128,15 @@ TOPIC_SCHEMA = {
         },
     },
     "required": ["ideas"],
+    "additionalProperties": False,
+}
+CHANNEL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string"},
+        "ideas": TOPIC_SCHEMA["properties"]["ideas"],
+    },
+    "required": ["name", "ideas"],
     "additionalProperties": False,
 }
 STORYBOARD_SCHEMA = {
@@ -856,6 +868,38 @@ The {TOPIC_IDEAS} topics are about clearly different things. The one that most p
             raise VideoGenerationError("The LLM returned no usable topic.")
 
         return topic
+
+    def write_start(self, count: int) -> dict:
+        """
+        Finds a name for a new channel, and topics for its first video.
+
+        Args:
+            count (int): How many topics
+
+        Returns:
+            start (dict): "name", and "topics" with at most this many short texts
+
+        Raises:
+            VideoGenerationError: If the LLM returned nothing usable
+        """
+        prompt = f"""Help somebody to start a channel for short vertical videos. Reply as JSON.
+
+"name": a name for the channel that people remember, one to three words, at most 22 characters. It says what the channel is about without "facts", "daily", "hub", "channel" or "TV". No emojis.
+"ideas": {count} topics for the very first video, about clearly different things.
+"evidence": how people know that it is true, in a few words. Only suggest true stories that an encyclopedia has an article about. If you are not sure, take a better known one.
+"topic": a headline in {self._language} with 4 to 9 words about ONE specific thing that it calls by its name. Whoever reads it needs to know the answer. No lists, no "you won't believe", no period at the end.""".strip()
+
+        try:
+            reply = generate_json(prompt, CHANNEL_SCHEMA, system=self._system(
+                "You plan short vertical videos for a YouTube channel."
+            ))
+        except LLMError as e:
+            raise VideoGenerationError(f"The LLM returned no usable topics: {e}") from e
+        topics = [strip_quotes(clean_script(idea["topic"])).rstrip(".") for idea in reply["ideas"]]
+        topics = list(dict.fromkeys(truncate(topic, MAX_START_TOPIC_LENGTH) for topic in topics if topic))
+        if not topics:
+            raise VideoGenerationError("The LLM returned no usable topics.")
+        return {"name": truncate(strip_quotes(clean_script(reply["name"])), MAX_NAME_LENGTH), "topics": topics[:count]}
 
     def _report_fallback(self, name: str, reason: Exception) -> None:
         """

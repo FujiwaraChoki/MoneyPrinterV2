@@ -99,6 +99,7 @@ It can publish and it stores API keys. Every request must name this computer in 
 - `storage.py` keeps the finished videos in a bucket (R2), signed without an SDK. The disk is the fallback: a video that is still there is served from there, `Workspaces.tidy()` moves it later and deletes what belongs to no draft
 - `billing.py` sells the subscription with Stripe. Events only say that something changed, the state always comes from a request to Stripe. The account of the operator sells other things too: ignore everything without our `mpv2_site`, and never touch it. Whoever cannot use the server anymore must not go on paying (`Billing.end()`)
 - `landing/` is the page for visitors at `/`, the app is at `/app`. `js/press.js` is the scene, `js/ink.js` the shader that draws a note, `js/path.js` the way of the paper around the cylinders, `js/main.js` connects scrolling and typing with it. The same policy applies: no inline scripts or styles, no other servers. Check it at 1600 and 390 pixels, without WebGL and with reduced motion
+- `/start` is for new users if the operator has keys: `start.py` has the routes, `landing/js/start.js` the questions, `js/mint.js` the paper and the roller, `js/player.js` plays the preview. `src/previews.py` stores what is finished so far (one per user), `create_short()` with the same topic makes the video of it. It has to work without WebGL and with a server that has reached its limits
 - ChatGPT plans are not available there. OpenAI only allows them in apps that run on the computer of the user
 
 ## Adding a setting

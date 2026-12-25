@@ -7,14 +7,14 @@ export const FONT = "Instrument";
 export const CAPTION_FONT = "Captions";
 const SCENES = 5;
 
-function canvas(width, height) {
+export function canvas(width, height) {
   const element = document.createElement("canvas");
   element.width = width;
   element.height = height;
   return element.getContext("2d");
 }
 
-function finish(context, { isColor = false, anisotropy = 8 } = {}) {
+export function finish(context, { isColor = false, anisotropy = 8 } = {}) {
   const texture = new THREE.CanvasTexture(context.canvas);
   texture.colorSpace = THREE.NoColorSpace;
   texture.anisotropy = anisotropy;
@@ -55,7 +55,7 @@ function fit(context, text, width, height, { weight = 700, leading = 0.92, large
   return best;
 }
 
-function write(context, text, x, y, width, height, options = {}) {
+export function write(context, text, x, y, width, height, options = {}) {
   const { size, lines } = fit(context, text, width, height, options);
   const leading = (options.leading || 0.92) * size;
   context.font = `condensed ${options.weight || 700} ${size}px ${FONT}`;
@@ -65,7 +65,7 @@ function write(context, text, x, y, width, height, options = {}) {
   lines.forEach((line, index) => context.fillText(line, x, top + leading * index + size * 0.76));
 }
 
-const serial = (text) => {
+export const serial = (text) => {
   let value = 2166136261;
   for (const letter of text) value = Math.imul(value ^ letter.codePointAt(0), 16777619) >>> 0;
   return value;
@@ -179,7 +179,7 @@ export function drawVoices() {
   return texture;
 }
 
-const load = (url) => new Promise((resolve, reject) => {
+export const load = (url) => new Promise((resolve, reject) => {
   const image = new Image();
   image.onload = () => resolve(image);
   image.onerror = () => reject(new Error(`Could not load ${url}`));

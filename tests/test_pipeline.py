@@ -394,7 +394,7 @@ def test_a_real_video_gets_a_thumbnail(project, youtube):
 
     generate_video = youtube.generate_video
 
-    def generate_real_video(self, tts, topic=None):
+    def generate_real_video(self, tts, topic=None, preview=None):
         path = generate_video(self, tts, topic)
         subprocess.run([
             get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi",

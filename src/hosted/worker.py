@@ -1,5 +1,5 @@
 """
-Makes one Short for one user, in a process of its own: "python -m hosted.worker".
+Makes one Short, or something that leads to one, for one user, in a process of its own: "python -m hosted.worker".
 
 The speech and video libraries need a lot of memory, which is free again once this ends.
 Reads the task as one line of JSON from the standard input, and writes one JSON object per
@@ -18,6 +18,8 @@ MAX_SCRIPT_LENGTH = 1000
 
 # Programs of other people on the same server come first
 PRIORITY = 15
+
+START_TOPICS = 3
 
 
 def _calm_down(cores: int) -> None:
@@ -41,15 +43,22 @@ def _work(task: dict, send) -> dict:
     Does the work.
 
     Args:
-        task (dict): "account_id" and "topic"
+        task (dict): "kind" and what it needs. "short" (or none) and "preview" need
+            "account_id" and "topic", "start" needs "subject", "language" and "persona".
         send (Callable): Sends a message to the server
 
     Returns:
         result (dict): What the page needs to know
     """
     # Takes seconds, and must not happen before the limits are set
-    import pipeline
     import storyboard
+
+    if task.get("kind") == "start":
+        send({"progress": ["ideas", 0.0, "Thinking of ideas"]})
+        writer = storyboard.StoryWriter(task["subject"], task["language"], task["persona"])
+        return writer.write_start(START_TOPICS)
+
+    import pipeline
 
     storyboard.MAX_SCRIPT_LENGTH = MAX_SCRIPT_LENGTH
     may_render = False
@@ -62,6 +71,12 @@ def _work(task: dict, send) -> dict:
                 raise SystemExit("The server is gone")
             may_render = True
         send({"progress": [stage, fraction, message]})
+
+    if task.get("kind") == "preview":
+        preview = pipeline.create_preview(
+            task["account_id"], task["topic"], lambda *progress: send({"progress": progress})
+        )
+        return {"preview_id": preview["id"]}
 
     draft = pipeline.create_short(task["account_id"], topic=task["topic"], on_progress=report)
     return {"draft_id": draft["id"], "title": draft.get("title") or ""}
