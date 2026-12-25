@@ -6,15 +6,37 @@
 [![License](https://img.shields.io/github/license/FujiwaraChoki/MoneyPrinterV2?style=flat-square&color=ffc61a&labelColor=141416)](LICENSE)
 [![Discord](https://img.shields.io/discord/1134848537704804432?style=flat-square&label=discord&color=ffc61a&labelColor=141416)](https://dsc.gg/fuji-community)
 
-MoneyPrinter V2 writes, illustrates, narrates and captions vertical videos, and uploads them to YouTube when you say so. It also writes posts for X, shares Amazon products and contacts local businesses.
+Type a topic, and MoneyPrinter writes the script, finds the pictures, reads it out loud, adds the captions and cuts the video. Use it [in your browser](#in-your-browser), or [run it yourself](#on-your-computer) for free.
 
-![Three Shorts playing next to each other](docs/repo/shorts.webp)
+## In your browser
 
-<sub>MoneyPrinter made the voices, the captions and the videos. The scripts and pictures were made for this demo.</sub>
+**Watch your first Short before you pay for it.** Sign up with your email address, say what your channel is about, choose a language and a tone, and pick a topic. The press starts, and about a minute later your Short plays right on the page.
 
-## Get started
+[![Four questions, then the press prints a banknote that turns into a Short](docs/repo/start.webp)](https://mp.yves.computer)
 
-**On your computer, for free.** You need Python 3.12, a service for texts such as your ChatGPT plan, and one for pictures such as Pexels, which is free.
+<a href="https://mp.yves.computer"><img src="docs/repo/go.webp" alt="Print your first Short" height="52"></a>
+
+- **Nothing to install, and no API keys.** Texts, photos and voices are included.
+- **60 Shorts a month for $29** plus tax. Cancel anytime.
+- **It speaks 14 languages**, and you hear each voice before you choose.
+- **The videos are yours.** You download them with 1080 × 1920 pixels, with a title and a description.
+
+<sub>The recording shows the real pages, with shorter waiting times. Photos by Nadin Sh, Peter Fazekas, kwnos Iv, Ekaterina, ArtHouse Studio and Паша Неважно on <a href="https://www.pexels.com">Pexels</a>.</sub>
+
+### Which one is for you?
+
+| | [In your browser](https://mp.yves.computer) | [On your computer](#on-your-computer) |
+| --- | --- | --- |
+| **Price** | $29 a month plus tax | Free, you only pay for the services you choose |
+| **To start** | Sign up with your email address | Install Python 3.12 and choose your services |
+| **Texts, pictures and voices** | Included, with photos from Pexels | Your ChatGPT plan, your keys, or models on your computer |
+| **Shorts** | 60 a month, up to 5 a day | As many as your computer and services can make |
+| **Publishing** | You download the video and upload it yourself | Uploads to YouTube, also on a schedule. TikTok and Instagram work through Post Bridge |
+| **Posts for X, affiliate marketing, outreach** | No | Yes |
+
+## On your computer
+
+You need Python 3.12, a service for texts such as your ChatGPT plan, and one for pictures such as Pexels, which is free.
 
 ```bash
 git clone https://github.com/FujiwaraChoki/MoneyPrinterV2.git
@@ -24,9 +46,7 @@ source venv/bin/activate
 python src/cli.py dashboard
 ```
 
-This is for macOS and Linux. On Windows, follow [these steps](#windows-or-by-hand). There is also a [Docker image](docs/Docker.md).
-
-**In your browser, without installing anything.** [mp.yves.computer](https://mp.yves.computer) is the hosted version, for $29 a month plus tax. Texts, photos and voices are included, you need no API keys. It makes Shorts for you to download, and does not upload them. You can also [host it yourself](docs/Hosting.md).
+This is for macOS and Linux. On Windows, follow [these steps](#windows-or-by-hand). There is also a [Docker image](docs/Docker.md), and you can [host it for other people](docs/Hosting.md).
 
 ## How it works
 
@@ -35,9 +55,13 @@ This is for macOS and Linux. On Windows, follow [these steps](#windows-or-by-han
 1. Enter a topic, or let MoneyPrinter find one that fits your channel.
 2. It writes the script, makes a picture for every scene and reads the text out loud.
 3. It cuts the video, with moving pictures, captions that light up word by word, and [your music](docs/YouTube.md) if you add some.
-4. You watch it, change the title or the description, and publish it. Nothing goes online before that, unless you set up a schedule that publishes.
+4. You watch it, change the title or the description, and download or publish it. Nothing goes online before that, unless you set up a schedule that publishes.
 
 Language models sometimes invent facts, so check what a Short says before you publish it.
+
+![Three Shorts playing next to each other](docs/repo/shorts.webp)
+
+<sub>MoneyPrinter made the voices, the captions and the videos. The scripts and pictures were made for this demo.</sub>
 
 ## The dashboard
 
@@ -49,7 +73,7 @@ Everything is in one place: Shorts to review, posts, accounts, schedules and set
 
 More about it is in [docs/Dashboard.md](docs/Dashboard.md).
 
-## What else it does
+## What else it does on your computer
 
 | | |
 | --- | --- |
@@ -61,7 +85,7 @@ More about it is in [docs/Dashboard.md](docs/Dashboard.md).
 
 ## Choose your services
 
-You can mix them as you like, and several cost nothing.
+This is for your own computer. [In the browser](https://mp.yves.computer), everything is included. You can mix them as you like, and several cost nothing.
 
 | For | Free | With your account or key |
 | --- | --- | --- |
