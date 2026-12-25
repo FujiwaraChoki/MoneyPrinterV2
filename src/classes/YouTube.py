@@ -4,6 +4,7 @@ import json
 import time
 import os
 import requests
+from urllib.parse import quote
 import assemblyai as aai
 
 from utils import *
@@ -16,20 +17,23 @@ from uuid import uuid4
 from constants import *
 from typing import List
 from moviepy.editor import *
+try:
+    from PIL import Image as _PILImage
+
+    if not hasattr(_PILImage, "ANTIALIAS") and hasattr(_PILImage, "Resampling"):
+        _PILImage.ANTIALIAS = _PILImage.Resampling.LANCZOS
+except Exception:
+    pass
 from termcolor import colored
-from selenium_firefox import *
-from selenium import webdriver
 from moviepy.video.fx.all import crop
 from moviepy.config import change_settings
-from selenium.webdriver.common.by import By
-from selenium.webdriver.firefox.service import Service
-from selenium.webdriver.firefox.options import Options
 from moviepy.video.tools.subtitles import SubtitlesClip
-from webdriver_manager.firefox import GeckoDriverManager
 from datetime import datetime
 
-# Set ImageMagick Path
-change_settings({"IMAGEMAGICK_BINARY": get_imagemagick_path()})
+# Set ImageMagick Path only if configured and present on disk
+_imagemagick_binary = get_imagemagick_path()
+if _imagemagick_binary and os.path.exists(_imagemagick_binary):
+    change_settings({"IMAGEMAGICK_BINARY": _imagemagick_binary})
 
 
 class YouTube:
@@ -54,6 +58,7 @@ class YouTube:
         fp_profile_path: str,
         niche: str,
         language: str,
+        init_browser: bool = True,
     ) -> None:
         """
         Constructor for YouTube Class.
@@ -64,6 +69,8 @@ class YouTube:
             fp_profile_path (str): Path to the firefox profile that is logged into the specificed YouTube Account.
             niche (str): The niche of the provided YouTube Channel.
             language (str): The language of the Automation.
+            init_browser (bool): When False, skips launching Firefox so Shorts
+                can be generated without a local browser or profile.
 
         Returns:
             None
@@ -75,11 +82,22 @@ class YouTube:
         self._language: str = language
 
         self.images = []
+        self.options = None
+        self.service = None
+        self.browser = None
 
-        # Initialize the Firefox profile
-        self.options: Options = Options()
+        if init_browser:
+            self._init_browser()
 
-        # Set headless state of browser
+    def _init_browser(self) -> None:
+        """Initializes the Firefox WebDriver using the configured profile."""
+        from selenium import webdriver
+        from selenium.webdriver.firefox.options import Options
+        from selenium.webdriver.firefox.service import Service
+        from webdriver_manager.firefox import GeckoDriverManager
+
+        self.options = Options()
+
         if get_headless():
             self.options.add_argument("--headless")
 
@@ -91,13 +109,16 @@ class YouTube:
         self.options.add_argument("-profile")
         self.options.add_argument(self._fp_profile_path)
 
-        # Set the service
-        self.service: Service = Service(GeckoDriverManager().install())
-
-        # Initialize the browser
-        self.browser: webdriver.Firefox = webdriver.Firefox(
+        self.service = Service(GeckoDriverManager().install())
+        self.browser = webdriver.Firefox(
             service=self.service, options=self.options
         )
+
+    def _ensure_browser(self):
+        """Returns the active Firefox WebDriver, initializing it if needed."""
+        if self.browser is None:
+            self._init_browser()
+        return self.browser
 
     @property
     def niche(self) -> str:
@@ -149,7 +170,7 @@ class YouTube:
 
         return completion
 
-    def generate_script(self) -> str:
+    def generate_script(self, _attempt: int = 0) -> str:
         """
         Generate a script for a video, depending on the subject of the video, the number of paragraphs, and the AI model.
 
@@ -186,18 +207,20 @@ class YouTube:
 
         if not completion:
             error("The generated script is empty.")
-            return
+            return ""
 
         if len(completion) > 5000:
-            if get_verbose():
-                warning("Generated Script is too long. Retrying...")
-            return self.generate_script()
+            if _attempt < 2:
+                if get_verbose():
+                    warning("Generated Script is too long. Retrying...")
+                return self.generate_script(_attempt=_attempt + 1)
+            completion = completion[:5000].strip()
 
         self.script = completion
 
         return completion
 
-    def generate_metadata(self) -> dict:
+    def generate_metadata(self, _attempt: int = 0) -> dict:
         """
         Generates Video metadata for the to-be-uploaded YouTube Short (Title, Description).
 
@@ -206,39 +229,49 @@ class YouTube:
         """
         title = self.generate_response(
             f"Please generate a YouTube Video Title for the following subject, including hashtags: {self.subject}. Only return the title, nothing else. Limit the title under 100 characters."
-        )
+        ).strip()
 
         if len(title) > 100:
-            if get_verbose():
-                warning("Generated Title is too long. Retrying...")
-            return self.generate_metadata()
+            if _attempt < 2:
+                if get_verbose():
+                    warning("Generated Title is too long. Retrying...")
+                return self.generate_metadata(_attempt=_attempt + 1)
+            title = title[:100].rstrip()
 
         description = self.generate_response(
             f"Please generate a YouTube Video Description for the following script: {self.script}. Only return the description, nothing else."
-        )
+        ).strip()
 
         self.metadata = {"title": title, "description": description}
 
         return self.metadata
 
-    def generate_prompts(self) -> List[str]:
+    def generate_prompts(
+        self, max_images: int | None = None, _attempt: int = 0
+    ) -> List[str]:
         """
         Generates AI Image Prompts based on the provided Video Script.
+
+        Args:
+            max_images (int | None): Optional override for how many image
+                prompts to generate. Defaults to config ``youtube_max_images``.
 
         Returns:
             image_prompts (List[str]): Generated List of image prompts.
         """
-        n_prompts = len(self.script) / 3
+        n_prompts = max(
+            1, int(max_images if max_images is not None else get_youtube_max_images())
+        )
 
         prompt = f"""
-        Generate {n_prompts} Image Prompts for AI Image Generation,
+        Generate exactly {n_prompts} Image Prompts for AI Image Generation,
         depending on the subject of a video.
         Subject: {self.subject}
 
         The image prompts are to be returned as
         a JSON-Array of strings.
 
-        Each search term should consist of a full sentence,
+        Each image prompt should consist of a full sentence,
         always add the main subject of the video.
 
         Be emotional and use interesting adjectives to make the
@@ -248,7 +281,7 @@ class YouTube:
         YOU MUST NOT RETURN ANYTHING ELSE.
         YOU MUST NOT RETURN THE SCRIPT.
 
-        The search terms must be related to the subject of the video.
+        The prompts must be related to the subject of the video.
         Here is an example of a JSON-Array of strings:
         ["image prompt 1", "image prompt 2", "image prompt 3"]
 
@@ -260,33 +293,40 @@ class YouTube:
             str(self.generate_response(prompt))
             .replace("```json", "")
             .replace("```", "")
+            .strip()
         )
 
-        image_prompts = []
+        image_prompts: List[str] = []
 
-        if "image_prompts" in completion:
-            image_prompts = json.loads(completion)["image_prompts"]
-        else:
-            try:
-                image_prompts = json.loads(completion)
-                if get_verbose():
-                    info(f" => Generated Image Prompts: {image_prompts}")
-            except Exception:
-                if get_verbose():
-                    warning(
-                        "LLM returned an unformatted response. Attempting to clean..."
-                    )
+        try:
+            parsed = json.loads(completion)
+            if isinstance(parsed, dict) and isinstance(parsed.get("image_prompts"), list):
+                image_prompts = [str(item).strip() for item in parsed["image_prompts"] if str(item).strip()]
+            elif isinstance(parsed, list):
+                image_prompts = [str(item).strip() for item in parsed if str(item).strip()]
+        except Exception:
+            if get_verbose():
+                warning(
+                    "LLM returned an unformatted response. Attempting to clean..."
+                )
+            match = re.search(r"\[[\s\S]*\]", completion)
+            if match:
+                try:
+                    parsed = json.loads(match.group(0))
+                    if isinstance(parsed, list):
+                        image_prompts = [str(item).strip() for item in parsed if str(item).strip()]
+                except Exception:
+                    image_prompts = []
 
-                # Get everything between [ and ], and turn it into a list
-                r = re.compile(r"\[.*\]")
-                image_prompts = r.findall(completion)
-                if len(image_prompts) == 0:
-                    if get_verbose():
-                        warning("Failed to generate Image Prompts. Retrying...")
-                    return self.generate_prompts()
+        if not image_prompts:
+            if _attempt < 2:
+                if get_verbose():
+                    warning("Failed to generate Image Prompts. Retrying...")
+                return self.generate_prompts(max_images=n_prompts, _attempt=_attempt + 1)
+            raise RuntimeError("Failed to generate valid image prompts JSON from LLM.")
 
         if len(image_prompts) > n_prompts:
-            image_prompts = image_prompts[: int(n_prompts)]
+            image_prompts = image_prompts[:n_prompts]
 
         self.image_prompts = image_prompts
 
@@ -377,9 +417,37 @@ class YouTube:
                 warning(f"Failed to generate image with Nano Banana 2 API: {str(e)}")
             return None
 
+    def generate_image_pollinations(self, prompt: str) -> str:
+        """
+        Generates a vertical 9:16 AI Image using the free Pollinations.ai endpoint
+        (no API key required).
+        """
+        print(f"Generating Image using Pollinations.ai: {prompt}")
+        encoded = quote(prompt.strip()[:400], safe="")
+        url = (
+            f"https://image.pollinations.ai/prompt/{encoded}"
+            "?width=1080&height=1920&nologo=true"
+        )
+        try:
+            response = requests.get(url, timeout=120)
+            response.raise_for_status()
+            content_type = str(response.headers.get("Content-Type", "")).lower()
+            if not content_type.startswith("image/") or not response.content:
+                if get_verbose():
+                    warning(
+                        f"Pollinations.ai did not return an image (Content-Type: {content_type})."
+                    )
+                return None
+            return self._persist_image(response.content, "Pollinations.ai")
+        except Exception as e:
+            if get_verbose():
+                warning(f"Failed to generate image with Pollinations.ai: {str(e)}")
+            return None
+
     def generate_image(self, prompt: str) -> str:
         """
-        Generates an AI Image based on the given prompt using Nano Banana 2.
+        Generates an AI Image based on the configured image provider
+        ('auto', 'nanobanana2', or 'pollinations').
 
         Args:
             prompt (str): Reference for image generation
@@ -387,7 +455,18 @@ class YouTube:
         Returns:
             path (str): The path to the generated image.
         """
-        return self.generate_image_nanobanana2(prompt)
+        provider = get_image_provider()
+        if provider == "pollinations":
+            return self.generate_image_pollinations(prompt)
+        if provider == "nanobanana2":
+            return self.generate_image_nanobanana2(prompt)
+
+        # Default 'auto': try Gemini Nano Banana 2 first, then fall back to free Pollinations.ai.
+        image_path = self.generate_image_nanobanana2(prompt)
+        if image_path:
+            return image_path
+        warning("Falling back to free Pollinations.ai for image generation.")
+        return self.generate_image_pollinations(prompt)
 
     def generate_script_to_speech(self, tts_instance: TTS) -> str:
         """
@@ -556,6 +635,11 @@ class YouTube:
         Returns:
             path (str): The path to the generated MP4 File.
         """
+        if not self.images:
+            raise RuntimeError(
+                "No images were generated. Check GEMINI_API_KEY and image model configuration."
+            )
+
         combined_image_path = os.path.join(ROOT_DIR, ".mp", str(uuid4()) + ".mp4")
         threads = get_threads()
         tts_clip = AudioFileClip(self.tts_path)
@@ -617,7 +701,6 @@ class YouTube:
 
         final_clip = concatenate_videoclips(clips)
         final_clip = final_clip.set_fps(30)
-        random_song = choose_random_song()
 
         subtitles = None
         try:
@@ -628,11 +711,22 @@ class YouTube:
         except Exception as e:
             warning(f"Failed to generate subtitles, continuing without subtitles: {e}")
 
-        random_song_clip = AudioFileClip(random_song).set_fps(44100)
+        random_song = None
+        try:
+            random_song = choose_random_song()
+        except Exception as e:
+            warning(
+                f"No background music available, continuing with voiceover only: {e}"
+            )
 
-        # Turn down volume
-        random_song_clip = random_song_clip.fx(afx.volumex, 0.1)
-        comp_audio = CompositeAudioClip([tts_clip.set_fps(44100), random_song_clip])
+        if random_song:
+            random_song_clip = AudioFileClip(random_song).set_fps(44100)
+            random_song_clip = random_song_clip.fx(afx.volumex, 0.1)
+            comp_audio = CompositeAudioClip(
+                [tts_clip.set_fps(44100), random_song_clip]
+            )
+        else:
+            comp_audio = tts_clip.set_fps(44100)
 
         final_clip = final_clip.set_audio(comp_audio)
         final_clip = final_clip.set_duration(tts_clip.duration)
@@ -668,7 +762,12 @@ class YouTube:
 
         return cleaned
 
-    def generate_video(self, tts_instance: TTS, topic: str | None = None) -> str:
+    def generate_video(
+        self,
+        tts_instance: TTS,
+        topic: str | None = None,
+        max_images: int | None = None,
+    ) -> str:
         """
         Generates a YouTube Short based on the provided niche and language.
 
@@ -677,6 +776,7 @@ class YouTube:
             topic (str | None): Optional user-provided topic. When given, the
                 LLM topic generation step is skipped and this topic is used
                 as the subject of the video instead.
+            max_images (int | None): Optional cap for generated AI images.
 
         Returns:
             path (str): The path to the generated MP4 File.
@@ -697,7 +797,10 @@ class YouTube:
         self.generate_metadata()
 
         # Generate the Image Prompts
-        self.generate_prompts()
+        if max_images is None:
+            self.generate_prompts()
+        else:
+            self.generate_prompts(max_images=max_images)
 
         # Generate the Images
         for prompt in self.image_prompts:
@@ -723,7 +826,7 @@ class YouTube:
         Returns:
             channel_id (str): The Channel ID.
         """
-        driver = self.browser
+        driver = self._ensure_browser()
         driver.get("https://studio.youtube.com")
         time.sleep(2)
         channel_id = driver.current_url.split("/")[-1]
@@ -739,9 +842,11 @@ class YouTube:
             success (bool): Whether the upload was successful or not.
         """
         try:
+            from selenium.webdriver.common.by import By
+
             self.get_channel_id()
 
-            driver = self.browser
+            driver = self._ensure_browser()
             verbose = get_verbose()
 
             # Go to youtube.com/upload

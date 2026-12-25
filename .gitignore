@@ -7,4 +7,5 @@ google-maps-scraper-0.9.7/
 niche.txt
 *.exe
 auto.sh
+output/
 .DS_Store

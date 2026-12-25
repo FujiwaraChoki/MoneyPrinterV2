@@ -39,6 +39,13 @@ def get_email_credentials() -> dict:
     with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
         return json.load(file)["email"]
 
+def _load_config() -> dict:
+    config_path = os.path.join(ROOT_DIR, "config.json")
+    if not os.path.exists(config_path):
+        return {}
+    with open(config_path, "r", encoding="utf-8") as file:
+        return json.load(file)
+
 def get_verbose() -> bool:
     """
     Gets the verbose flag from the config file.
@@ -46,8 +53,7 @@ def get_verbose() -> bool:
     Returns:
         verbose (bool): The verbose flag
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file)["verbose"]
+    return bool(_load_config().get("verbose", True))
 
 def get_firefox_profile_path() -> str:
     """
@@ -106,11 +112,10 @@ def get_nanobanana2_api_base_url() -> str:
     Returns:
         url (str): API base URL
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file).get(
-            "nanobanana2_api_base_url",
-            "https://generativelanguage.googleapis.com/v1beta",
-        )
+    return _load_config().get(
+        "nanobanana2_api_base_url",
+        "https://generativelanguage.googleapis.com/v1beta",
+    )
 
 def get_nanobanana2_api_key() -> str:
     """
@@ -119,9 +124,8 @@ def get_nanobanana2_api_key() -> str:
     Returns:
         key (str): API key
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        configured = json.load(file).get("nanobanana2_api_key", "")
-        return configured or os.environ.get("GEMINI_API_KEY", "")
+    configured = _load_config().get("nanobanana2_api_key", "")
+    return configured or os.environ.get("GEMINI_API_KEY", "")
 
 def get_nanobanana2_model() -> str:
     """
@@ -130,8 +134,7 @@ def get_nanobanana2_model() -> str:
     Returns:
         model (str): Model name
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file).get("nanobanana2_model", "gemini-3.1-flash-image-preview")
+    return _load_config().get("nanobanana2_model", "gemini-3.1-flash-image-preview")
 
 def get_nanobanana2_aspect_ratio() -> str:
     """
@@ -140,8 +143,82 @@ def get_nanobanana2_aspect_ratio() -> str:
     Returns:
         ratio (str): Aspect ratio
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file).get("nanobanana2_aspect_ratio", "9:16")
+    return _load_config().get("nanobanana2_aspect_ratio", "9:16")
+
+def get_llm_provider() -> str:
+    """
+    Gets the configured text LLM provider ('gemini' or 'ollama').
+    Defaults to 'ollama' when omitted for backward compatibility.
+    """
+    env_provider = os.environ.get("LLM_PROVIDER", "").strip().lower()
+    if env_provider:
+        return env_provider
+    return str(_load_config().get("llm_provider", "ollama")).strip().lower() or "ollama"
+
+def get_gemini_api_base_url() -> str:
+    """
+    Gets the Gemini API base URL for text generation.
+    """
+    cfg = _load_config()
+    return str(
+        cfg.get("gemini_api_base_url")
+        or cfg.get("nanobanana2_api_base_url")
+        or "https://generativelanguage.googleapis.com/v1beta"
+    ).rstrip("/")
+
+def get_gemini_api_key() -> str:
+    """
+    Gets the Gemini API key for text generation, falling back to
+    nanobanana2_api_key and GEMINI_API_KEY env var.
+    """
+    cfg = _load_config()
+    return (
+        str(cfg.get("gemini_api_key", "")).strip()
+        or str(cfg.get("nanobanana2_api_key", "")).strip()
+        or os.environ.get("GEMINI_API_KEY", "").strip()
+    )
+
+def get_gemini_api_mode() -> str:
+    """
+    Gets the Gemini REST API mode ('interactions' or 'generate_content').
+    """
+    env_mode = os.environ.get("GEMINI_API_MODE", "").strip().lower()
+    if env_mode:
+        return env_mode
+    return str(_load_config().get("gemini_api_mode", "interactions")).strip().lower() or "interactions"
+
+def get_gemini_text_model() -> str:
+    """
+    Gets the Gemini model name used for text/script generation.
+    """
+    cfg = _load_config()
+    return (
+        str(cfg.get("gemini_text_model", "")).strip()
+        or os.environ.get("GEMINI_TEXT_MODEL", "").strip()
+        or "gemini-4-hydrogen"
+    )
+
+def get_youtube_max_images() -> int:
+    """
+    Gets the maximum number of AI images generated per YouTube Short.
+    """
+    raw = _load_config().get("youtube_max_images", 5)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 5
+    return max(1, value)
+
+def get_image_provider() -> str:
+    """
+    Gets the image generation provider ('auto', 'nanobanana2', or 'pollinations').
+    'auto' tries Nano Banana 2 (Gemini image API) first and falls back to
+    free Pollinations.ai when Gemini returns no image/quota error.
+    """
+    env_provider = os.environ.get("IMAGE_PROVIDER", "").strip().lower()
+    if env_provider:
+        return env_provider
+    return str(_load_config().get("image_provider", "auto")).strip().lower() or "auto"
 
 def get_threads() -> int:
     """
@@ -150,8 +227,7 @@ def get_threads() -> int:
     Returns:
         threads (int): Amount of threads
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file)["threads"]
+    return int(_load_config().get("threads", 2))
     
 def get_zip_url() -> str:
     """
@@ -160,8 +236,7 @@ def get_zip_url() -> str:
     Returns:
         url (str): The URL to the zip file
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file)["zip_url"]
+    return str(_load_config().get("zip_url", ""))
 
 def get_is_for_kids() -> bool:
     """
@@ -230,8 +305,7 @@ def get_tts_voice() -> str:
     Returns:
         voice (str): The TTS voice
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file).get("tts_voice", "Jasper")
+    return _load_config().get("tts_voice", "Jasper")
 
 def get_assemblyai_api_key() -> str:
     """
@@ -240,8 +314,7 @@ def get_assemblyai_api_key() -> str:
     Returns:
         key (str): The AssemblyAI API key
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file)["assembly_ai_api_key"]
+    return _load_config().get("assembly_ai_api_key", "")
 
 def get_stt_provider() -> str:
     """
@@ -250,8 +323,7 @@ def get_stt_provider() -> str:
     Returns:
         provider (str): The STT provider
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file).get("stt_provider", "local_whisper")
+    return _load_config().get("stt_provider", "local_whisper")
 
 def get_whisper_model() -> str:
     """
@@ -260,8 +332,7 @@ def get_whisper_model() -> str:
     Returns:
         model (str): Whisper model name
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file).get("whisper_model", "base")
+    return _load_config().get("whisper_model", "base")
 
 def get_whisper_device() -> str:
     """
@@ -270,8 +341,7 @@ def get_whisper_device() -> str:
     Returns:
         device (str): Whisper device
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file).get("whisper_device", "auto")
+    return _load_config().get("whisper_device", "auto")
 
 def get_whisper_compute_type() -> str:
     """
@@ -280,8 +350,7 @@ def get_whisper_compute_type() -> str:
     Returns:
         compute_type (str): Whisper compute type
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file).get("whisper_compute_type", "int8")
+    return _load_config().get("whisper_compute_type", "int8")
     
 def equalize_subtitles(srt_path: str, max_chars: int = 10) -> None:
     """
@@ -303,8 +372,7 @@ def get_font() -> str:
     Returns:
         font (str): The font
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file)["font"]
+    return _load_config().get("font", "bold_font.ttf")
 
 def get_fonts_dir() -> str:
     """
@@ -322,8 +390,7 @@ def get_imagemagick_path() -> str:
     Returns:
         path (str): The path to ImageMagick
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        return json.load(file)["imagemagick_path"]
+    return _load_config().get("imagemagick_path", "")
 
 def get_script_sentence_length() -> int:
     """
@@ -333,12 +400,8 @@ def get_script_sentence_length() -> int:
     Returns:
         length (int): Length of script's sentence
     """
-    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
-        config_json = json.load(file)
-        if (config_json.get("script_sentence_length") is not None):
-            return config_json["script_sentence_length"]
-        else:
-            return 4
+    value = _load_config().get("script_sentence_length")
+    return value if value is not None else 4
 
 def get_post_bridge_config() -> dict:
     """
