@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Callable
 
-from config import get_verbose
+from config import get_image_provider, get_verbose
 from llm_provider import EmptyReplyError, LLMError, generate_json, generate_text
 from status import warning
 
@@ -50,6 +50,19 @@ DEFAULT_STYLE = (
     "Cinematic photograph, natural light, shallow depth of field, rich but realistic colors"
 )
 IMAGE_RULES = "Vertical composition, main subject in the center, no text, no letters, no watermark"
+
+GENERATED_IMAGE_RULES = """"image_prompt", in English, for an image generator that knows nothing but this one prompt:
+- It shows what the narration of the same scene says, as one moment a camera could capture: who or what, doing what, where, and from which angle.
+- Start with the main subject, name it in every prompt and describe its looks with the same words every time. Never write "he", "it" or "the same".
+- Vary the shots: wide view, close-up, from above, from below.
+- No text, numbers, charts, maps, logos or split screens."""
+# A search finds nothing that fits a long description
+STOCK_PHOTO_RULES = """"image_prompt", in English: what to type into the search of a stock photo website to find a photo for the narration of the same scene.
+- 2 to 4 words: the main subject first, then what it does, what it is made of or where it is. For example "honey jar", "honeycomb macro bees", "beekeeper lifting frame".
+- Only things that photographers often take pictures of. For something that cannot be photographed, such as a chemical process or a study, search for the closest real thing that viewers connect with it.
+- Every search must make sense without the others. "jar" alone finds candles and pasta, so write "honey jar".
+- A different search for every image, so that the photos do not look alike.
+- No names of people, no numbers, no adjectives for mood, light or style."""
 
 # Phrases that make every generated video sound the same. A hit costs another request.
 CLICHES = re.compile(
@@ -612,7 +625,8 @@ def parse_image_prompts(completion: str) -> list[str]:
 
 def compose_image_prompt(description: str, style: str) -> str:
     """
-    Adds what all images of a video have in common to the description of one image.
+    Adds what all images of a video have in common to the description of one image. Not for
+    stock photos, whose description is a search.
 
     Args:
         description (str): What the image shows
@@ -621,6 +635,8 @@ def compose_image_prompt(description: str, style: str) -> str:
     Returns:
         prompt (str): The complete prompt
     """
+    if get_image_provider() == "pexels":
+        return description.strip()
     parts = [description, style, IMAGE_RULES]
     return " ".join(f"{part.strip().rstrip('.')}." for part in parts if part.strip())
 
@@ -875,6 +891,7 @@ The {TOPIC_IDEAS} topics are about clearly different things. The one that most p
                 f"\n- The narrator is a character: {self._persona}. The word choice and the "
                 "attitude of every sentence show it, but the facts stay correct."
             )
+        image_rules = STOCK_PHOTO_RULES if get_image_provider() == "pexels" else GENERATED_IMAGE_RULES
         per_scene = "ONE short sentence"
         if sentences > n_scenes:
             per_scene = f"about {round(sentences / n_scenes)} short sentences"
@@ -898,11 +915,7 @@ Number of scenes: exactly {n_scenes}
 - Never write "did you know", "in this video", "imagine", a greeting, a call to subscribe or a moral.
 - Only what is spoken: no labels, no stage directions, no emojis.{persona}
 
-"image_prompt", in English, for an image generator that knows nothing but this one prompt:
-- It shows what the narration of the same scene says, as one moment a camera could capture: who or what, doing what, where, and from which angle.
-- Start with the main subject, name it in every prompt and describe its looks with the same words every time. Never write "he", "it" or "the same".
-- Vary the shots: wide view, close-up, from above, from below.
-- No text, numbers, charts, maps, logos or split screens.
+{image_rules}
 
 "second_image_prompt": the next shot, for the second half of the same sentence. The same rules apply. It shows the next moment or another detail, clearly different from the first image.
 
@@ -1124,6 +1137,21 @@ Number of scenes: exactly {n_scenes}
 
         Here is an example of a JSON-Array of strings:
         ["image prompt 1", "image prompt 2", "image prompt 3"]
+
+        This is the script:
+        {numbered}
+        """
+
+        if get_image_provider() == "pexels":
+            prompt = f"""
+        Write {len(parts)} searches for a stock photo website, one for each part of the
+        script of a video, as a JSON-Array of strings.
+        Subject of the video: {topic}
+
+        Each search has 2 to 4 words in English, the main subject first, and finds a photo
+        that shows what is said in the part with the same number. All of them are different.
+
+        Return only the JSON-Array, for example: ["honey jar", "bees on honeycomb"]
 
         This is the script:
         {numbered}

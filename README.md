@@ -26,7 +26,7 @@ python src/cli.py dashboard
 
 This is for macOS and Linux. On Windows, follow [these steps](#windows-or-by-hand). There is also a [Docker image](docs/Docker.md).
 
-**In your browser, without installing anything.** [mp.yves.computer](https://mp.yves.computer) is the hosted version, for $29 a month plus tax. It makes Shorts for you to download, and does not upload them. You can also [host it yourself](docs/Hosting.md).
+**In your browser, without installing anything.** [mp.yves.computer](https://mp.yves.computer) is the hosted version, for $29 a month plus tax. Texts, photos and voices are included, you need no API keys. It makes Shorts for you to download, and does not upload them. You can also [host it yourself](docs/Hosting.md).
 
 ## How it works
 

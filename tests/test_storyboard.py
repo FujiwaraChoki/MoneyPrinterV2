@@ -315,6 +315,23 @@ def test_storyboard(llm):
     assert "exactly 2" in llm.json_prompts[0]
     assert "a sarcastic astronaut" in llm.systems[0] + llm.json_prompts[0]
     assert len(llm.json_prompts) == 1
+    assert "image generator" in llm.json_prompts[0]
+
+
+def test_stock_photos_are_searched_and_not_described(llm, monkeypatch):
+    monkeypatch.setattr(module, "get_image_provider", lambda: "pexels")
+    story = _story("Honey never spoils.", "Sugar binds the water.")
+    story["scenes"][0]["image_prompt"] = " honey  jar "
+    llm.json_replies = [story]
+    scenes = StoryWriter("food", "English").write_storyboard("Honey", 2)
+    # Anything more would become a part of the search
+    assert [scene.image_prompt for scene in scenes] == ["honey jar", "Picture 2."]
+    assert "stock photo website" in llm.json_prompts[0] and "image generator" not in llm.json_prompts[0]
+
+    llm.text_replies = ['["honey jar", "sugar cubes"]']
+    scenes = StoryWriter("food", "English").illustrate("Honey", "Honey never spoils. Sugar binds the water in every single jar.")
+    assert scenes[0].image_prompt == "honey jar"
+    assert "stock photo website" in llm.text_prompts[0]
 
 
 @pytest.mark.parametrize(
